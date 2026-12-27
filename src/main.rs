@@ -2,6 +2,7 @@
 
 mod capture;
 mod history;
+mod setup;
 
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
@@ -35,6 +36,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 const WM_TRAYICON: u32 = WM_APP + 1;
 const WM_TRIGGER_CAPTURE: u32 = WM_APP + 2;
 const WM_OPEN_HISTORY: u32 = WM_APP + 3;
+pub(crate) const WM_ALREADY_RUNNING: u32 = WM_APP + 4;
+pub(crate) const TRAY_CLASS: &str = "SnaplySnipTrayWnd";
+pub(crate) const SOURCE_URL: &str = "https://github.com/Anhmedia/snapsnip-rust";
 const WM_CLIPBOARDUPDATE: u32 = 0x031D;
 const HOTKEY_CTRL_WIN_S: i32 = 1;
 const HOTKEY_ALT_SHIFT_S: i32 = 2;
@@ -43,13 +47,14 @@ const CMD_CAPTURE: usize = 1001;
 const CMD_HISTORY: usize = 1002;
 const CMD_OPEN_DIR: usize = 1003;
 const CMD_EXIT: usize = 1004;
+const CMD_SOURCE: usize = 1005;
 
 static CAPTURING: AtomicBool = AtomicBool::new(false);
 static HISTORY_OPEN: AtomicBool = AtomicBool::new(false);
 static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
 static KB_HOOK: AtomicIsize = AtomicIsize::new(0);
 
-fn wide_null(s: &str) -> Vec<u16> {
+pub(crate) fn wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
@@ -91,6 +96,14 @@ unsafe fn show_tray_balloon(hwnd: HWND, title: &str, body: &str) {
     copy_wide_into(&mut nid.szInfoTitle, title);
     copy_wide_into(&mut nid.szInfo, body);
     Shell_NotifyIconW(NIM_MODIFY, &nid);
+}
+
+unsafe fn show_running_balloon(hwnd: HWND) {
+    show_tray_balloon(
+        hwnd,
+        "SnapSnip Rust đang chạy",
+        "Chụp: Win+Shift+S / Alt+Shift+S • Lịch sử (∞): Win+V",
+    );
 }
 
 unsafe fn remove_tray_icon(hwnd: HWND) {
@@ -162,11 +175,13 @@ unsafe fn show_context_menu(hwnd: HWND) {
     let label_cap = wide_null("Chụp màn hình (Win+Shift+S / Alt+Shift+S)");
     let label_hist = wide_null("Lịch sử ảnh & Giới hạn MB (Win + V)");
     let label_dir = wide_null("Mở thư mục ảnh");
+    let label_source = wide_null("Mã nguồn mở trên GitHub");
     let label_exit = wide_null("Thoát");
 
     AppendMenuW(menu, MF_STRING, CMD_CAPTURE, label_cap.as_ptr());
     AppendMenuW(menu, MF_STRING, CMD_HISTORY, label_hist.as_ptr());
     AppendMenuW(menu, MF_STRING, CMD_OPEN_DIR, label_dir.as_ptr());
+    AppendMenuW(menu, MF_STRING, CMD_SOURCE, label_source.as_ptr());
     AppendMenuW(menu, MF_SEPARATOR, 0, null_mut());
     AppendMenuW(menu, MF_STRING, CMD_EXIT, label_exit.as_ptr());
 
@@ -247,6 +262,10 @@ unsafe extern "system" fn main_wnd_proc(
             trigger_history(hwnd);
             0
         }
+        WM_ALREADY_RUNNING => {
+            show_running_balloon(hwnd);
+            0
+        }
         WM_TRAYICON => {
             match lparam as u32 {
                 WM_LBUTTONUP => trigger_capture(hwnd),
@@ -266,6 +285,11 @@ unsafe extern "system" fn main_wnd_proc(
                     let verb = wide_null("open");
                     let path_w = wide_null(&dir.to_string_lossy());
                     ShellExecuteW(null_mut(), verb.as_ptr(), path_w.as_ptr(), null_mut(), null_mut(), 1);
+                }
+                CMD_SOURCE => {
+                    let verb = wide_null("open");
+                    let url = wide_null(SOURCE_URL);
+                    ShellExecuteW(null_mut(), verb.as_ptr(), url.as_ptr(), null_mut(), null_mut(), 1);
                 }
                 CMD_EXIT => {
                     DestroyWindow(hwnd);
@@ -297,9 +321,13 @@ unsafe extern "system" fn main_wnd_proc(
 fn main() {
     unsafe {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        if matches!(setup::prepare(), setup::Launch::Exit) {
+            return;
+        }
+        history::move_old_text_clips();
 
         let hinstance = GetModuleHandleW(null_mut());
-        let class_name = wide_null("SnaplySnipTrayWnd");
+        let class_name = wide_null(TRAY_CLASS);
 
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
@@ -355,11 +383,7 @@ fn main() {
             b'S' as u32,
         );
 
-        show_tray_balloon(
-            hwnd,
-            "SnapSnip Rust đang chạy",
-            "Chụp: Win+Shift+S / Alt+Shift+S • Lịch sử (∞): Win+V",
-        );
+        show_running_balloon(hwnd);
 
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {

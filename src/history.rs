@@ -14,10 +14,12 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
-    SetClipboardData,
+    RegisterClipboardFormatW, SetClipboardData,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows_sys::Win32::System::Memory::{
+    GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE,
+};
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 use windows_sys::Win32::UI::Controls::SetScrollInfo;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -82,18 +84,57 @@ pub fn save_max_mb(mb: u64) {
     let _ = fs::write(config_path(), format!("max_mb={}\n", mb));
 }
 
-fn list_history_files() -> Vec<(PathBuf, u64, std::time::SystemTime)> {
-    let dir = screenshots_dir();
-    let Ok(entries) = fs::read_dir(dir) else {
-        return Vec::new();
+/// Lịch sử chữ nằm riêng, không lẫn với ảnh trong Pictures\Screenshots
+/// (thư mục đó hay được mở ra xem hoặc đồng bộ lên đám mây).
+fn text_dir() -> Option<PathBuf> {
+    crate::setup::data_dir().map(|d| d.join("Clipboard"))
+}
+
+/// Đúng dạng `Clip_YYYYMMDD_HHMMSS_mmm.txt` do phần mềm này tạo.
+fn is_text_clip(name: &str) -> bool {
+    let Some(stamp) = name.strip_prefix("Clip_").and_then(|n| n.strip_suffix(".txt")) else {
+        return false;
     };
-    let mut items: Vec<(PathBuf, u64, std::time::SystemTime)> = entries
+    stamp.len() == 19
+        && stamp.bytes().enumerate().all(|(i, b)| match i {
+            8 | 15 => b == b'_',
+            _ => b.is_ascii_digit(),
+        })
+}
+
+/// Bản 0.1.0 để file chữ chung với ảnh: chuyển sang thư mục riêng.
+pub fn move_old_text_clips() {
+    let (Some(dir), Ok(entries)) = (text_dir(), fs::read_dir(screenshots_dir())) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if !name.to_str().is_some_and(is_text_clip) || fs::create_dir_all(&dir).is_err() {
+            continue;
+        }
+        let (from, to) = (entry.path(), dir.join(&name));
+        if to.exists() {
+            continue;
+        }
+        // Khác ổ đĩa thì không đổi tên được, phải chép rồi xoá.
+        if fs::rename(&from, &to).is_err() && fs::copy(&from, &to).is_ok() {
+            let _ = fs::remove_file(&from);
+        }
+    }
+}
+
+fn list_history_files() -> Vec<(PathBuf, u64, std::time::SystemTime)> {
+    let mut items: Vec<(PathBuf, u64, std::time::SystemTime)> = [Some(screenshots_dir()), text_dir()]
+        .into_iter()
+        .flatten()
+        .filter_map(|dir| fs::read_dir(dir).ok())
+        .flatten()
         .flatten()
         .filter_map(|e| {
             let path = e.path();
             let name = path.file_name()?.to_str()?;
             let is_img = name.starts_with("Snaply_") && name.ends_with(".png");
-            let is_txt = name.starts_with("Clip_") && name.ends_with(".txt");
+            let is_txt = is_text_clip(name);
             if is_img || is_txt {
                 let meta = e.metadata().ok()?;
                 let mtime = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
@@ -129,12 +170,46 @@ pub fn enforce_storage_limit() {
     }
 }
 
+unsafe fn clipboard_format(name: &str) -> u32 {
+    RegisterClipboardFormatW(wide_null(name).as_ptr())
+}
+
+/// Trình quản lý mật khẩu và trình duyệt gắn các dấu này khi copy mật khẩu,
+/// để báo rằng nội dung không được đưa vào lịch sử. Gọi khi clipboard đang mở.
+unsafe fn clipboard_is_private() -> bool {
+    for name in ["ExcludeClipboardContentFromMonitorProcessing", "Clipboard Viewer Ignore"] {
+        if IsClipboardFormatAvailable(clipboard_format(name)) != 0 {
+            return true;
+        }
+    }
+    let format = clipboard_format("CanIncludeInClipboardHistory");
+    if IsClipboardFormatAvailable(format) == 0 {
+        return false;
+    }
+    // Giá trị DWORD: khác 0 là cho phép lưu. Không đọc được thì coi là không cho.
+    let handle = GetClipboardData(format);
+    if handle.is_null() || GlobalSize(handle) < 4 {
+        return true;
+    }
+    let ptr = GlobalLock(handle) as *const u32;
+    if ptr.is_null() {
+        return true;
+    }
+    let allowed = ptr.read_unaligned() != 0;
+    GlobalUnlock(handle);
+    !allowed
+}
+
 pub fn capture_clipboard_text() {
     unsafe {
         if IsClipboardFormatAvailable(CF_UNICODETEXT) == 0 {
             return;
         }
         if OpenClipboard(null_mut()) == 0 {
+            return;
+        }
+        if clipboard_is_private() {
+            CloseClipboard();
             return;
         }
         let handle = GetClipboardData(CF_UNICODETEXT);
@@ -175,7 +250,9 @@ pub fn capture_clipboard_text() {
             }
         }
 
-        let dir = screenshots_dir();
+        let Some(dir) = text_dir() else {
+            return;
+        };
         if fs::create_dir_all(&dir).is_err() {
             return;
         }
