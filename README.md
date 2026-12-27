@@ -90,5 +90,6 @@ Output binary: `target\release\snapsnip-rust.exe`.
 
 ## Project Info / Thông tin dự án
 - **Website / Studio**: [https://studio.snaplyalbum.com/](https://studio.snaplyalbum.com/)
+- **Contact / Email**: [admin@snaplyalbum.com](mailto:admin@snaplyalbum.com)
 - **Tech Stack**: Rust (edition 2021) + `windows-sys` + `png`
 - **Author**: Tuan Anh (`Anhmedia`)
