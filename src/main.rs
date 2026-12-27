@@ -7,6 +7,9 @@ use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
+use windows_sys::Win32::System::DataExchange::{
+    AddClipboardFormatListener, RemoveClipboardFormatListener,
+};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
@@ -32,6 +35,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 const WM_TRAYICON: u32 = WM_APP + 1;
 const WM_TRIGGER_CAPTURE: u32 = WM_APP + 2;
 const WM_OPEN_HISTORY: u32 = WM_APP + 3;
+const WM_CLIPBOARDUPDATE: u32 = 0x031D;
 const HOTKEY_CTRL_WIN_S: i32 = 1;
 const HOTKEY_ALT_SHIFT_S: i32 = 2;
 
@@ -270,7 +274,12 @@ unsafe extern "system" fn main_wnd_proc(
             }
             0
         }
+        WM_CLIPBOARDUPDATE => {
+            history::capture_clipboard_text();
+            0
+        }
         WM_DESTROY => {
+            RemoveClipboardFormatListener(hwnd);
             let hook = KB_HOOK.swap(0, Ordering::SeqCst) as HHOOK;
             if !hook.is_null() {
                 UnhookWindowsHookEx(hook);
@@ -327,6 +336,7 @@ fn main() {
         }
 
         MAIN_HWND.store(hwnd as isize, Ordering::SeqCst);
+        AddClipboardFormatListener(hwnd);
         add_tray_icon(hwnd);
 
         let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(low_level_kb_proc), hinstance, 0);

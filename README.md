@@ -21,7 +21,8 @@
    - Supports **multi-monitor** and **Per-Monitor DPI** scaling.
    - Drag and release to **immediately copy to Clipboard** and **save as PNG** in `Pictures\Screenshots\Snaply_YYYYMMDD_HHMMSS.png`.
 
-2. **Unlimited `Win + V` Clipboard History**
+2. **Unlimited `Win + V` Clipboard History (Images & Text)**
+   - Automatically records **every copied text (`Ctrl + C`)** and **every screenshot** in chronological order.
    - Press **`Win + V`** to open the history popup right at your **mouse cursor**.
    - **Auto-Paste (`Ctrl + V`)**: Click any item to copy it and automatically paste it directly into your active window/input.
    - **Configurable Storage Limit (MB)**: Enter a max size in MB (e.g. `200`, `500`, or **`0` = Unlimited**) and click **Lưu / Save**; oldest captures are automatically pruned when exceeded.
@@ -68,7 +69,8 @@ Output binary: `target\release\snapsnip-rust.exe`.
    - Hỗ trợ **đa màn hình** & **Per-Monitor DPI** sắc nét.
    - Kéo chuột chọn vùng và thả tay → **tự động copy vào Clipboard** và **lưu file PNG** vào `Pictures\Screenshots\Snaply_YYYYMMDD_HHMMSS.png` ngay lập tức.
 
-2. **Thay thế `Win + V` — Lịch sử ảnh chụp không giới hạn**
+2. **Thay thế `Win + V` — Lịch sử Clipboard không giới hạn (Cả Ảnh & Chữ)**
+   - Tự động lưu lại **cả chữ đã copy (`Ctrl + C`)** lẫn **ảnh chụp màn hình** theo đúng thứ tự thời gian.
    - Nhấn **`Win + V`** để mở bảng lịch sử ngay tại **vị trí con trỏ chuột**.
    - **Tự động dán (`Ctrl + V`)**: Bấm vào bất kỳ ảnh nào trong danh sách để tự động copy và dán thẳng vào cửa sổ bạn đang làm việc.
    - **Đặt giới hạn dung lượng (MB)**: Nhập số MB tối đa (ví dụ `200`, `500`, hoặc **`0` = Không giới hạn**) và bấm **Lưu**. Khi vượt ngưỡng, tool tự dọn các ảnh cũ nhất.

@@ -8,15 +8,17 @@ use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreatePen,
     CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetDC,
     InvalidateRect, ReleaseDC, SelectObject, SetBkMode, SetStretchBltMode, SetTextColor,
-    StretchBlt, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, DT_LEFT, DT_SINGLELINE,
-    DT_VCENTER, HALFTONE, HBITMAP, HBRUSH, HDC, HFONT, HPEN, PAINTSTRUCT, PS_SOLID, SRCCOPY,
-    TRANSPARENT,
+    StretchBlt, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, DT_END_ELLIPSIS, DT_LEFT,
+    DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, HALFTONE, HBITMAP, HBRUSH, HDC, HFONT,
+    HPEN, PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
 };
 use windows_sys::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+    CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+    SetClipboardData,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 use windows_sys::Win32::UI::Controls::SetScrollInfo;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_CONTROL, VK_ESCAPE,
@@ -37,6 +39,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use crate::capture::screenshots_dir;
 
 const CF_DIB: u32 = 8;
+const CF_UNICODETEXT: u32 = 13;
 const ID_EDIT_MB: usize = 2001;
 const ID_BTN_SAVE: usize = 2002;
 const ID_BTN_FOLDER: usize = 2003;
@@ -79,19 +82,44 @@ pub fn save_max_mb(mb: u64) {
     let _ = fs::write(config_path(), format!("max_mb={}\n", mb));
 }
 
+fn list_history_files() -> Vec<(PathBuf, u64, std::time::SystemTime)> {
+    let dir = screenshots_dir();
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut items: Vec<(PathBuf, u64, std::time::SystemTime)> = entries
+        .flatten()
+        .filter_map(|e| {
+            let path = e.path();
+            let name = path.file_name()?.to_str()?;
+            let is_img = name.starts_with("Snaply_") && name.ends_with(".png");
+            let is_txt = name.starts_with("Clip_") && name.ends_with(".txt");
+            if is_img || is_txt {
+                let meta = e.metadata().ok()?;
+                let mtime = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                Some((path, meta.len(), mtime))
+            } else {
+                None
+            }
+        })
+        .collect();
+    // Sort newest-first by modification time, breaking ties by filename
+    items.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| b.0.file_name().cmp(&a.0.file_name())));
+    items
+}
+
 pub fn enforce_storage_limit() {
     let max_mb = load_max_mb();
     if max_mb == 0 {
         return;
     }
     let max_bytes = max_mb.saturating_mul(1024 * 1024);
-    let mut files = list_screenshot_files();
-    // list_screenshot_files is newest-first; reverse to delete oldest first
+    let mut files = list_history_files();
+    // list_history_files is newest-first; reverse to delete oldest first
     files.reverse();
 
-    let mut total: u64 = files.iter().map(|(_, sz)| *sz).sum();
-    // Always keep at least the newest 1 file
-    for (path, sz) in files.iter().take(files.len().saturating_sub(1)) {
+    let mut total: u64 = files.iter().map(|(_, sz, _)| *sz).sum();
+    for (path, sz, _) in files.iter().take(files.len().saturating_sub(1)) {
         if total <= max_bytes {
             break;
         }
@@ -101,27 +129,91 @@ pub fn enforce_storage_limit() {
     }
 }
 
-fn list_screenshot_files() -> Vec<(PathBuf, u64)> {
-    let dir = screenshots_dir();
-    let Ok(entries) = fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    let mut items: Vec<(PathBuf, u64)> = entries
-        .flatten()
-        .filter_map(|e| {
-            let path = e.path();
-            let name = path.file_name()?.to_str()?;
-            if name.starts_with("Snaply_") && name.ends_with(".png") {
-                let sz = e.metadata().ok()?.len();
-                Some((path, sz))
+pub fn capture_clipboard_text() {
+    unsafe {
+        if IsClipboardFormatAvailable(CF_UNICODETEXT) == 0 {
+            return;
+        }
+        if OpenClipboard(null_mut()) == 0 {
+            return;
+        }
+        let handle = GetClipboardData(CF_UNICODETEXT);
+        let text = if !handle.is_null() {
+            let ptr = GlobalLock(handle) as *const u16;
+            if !ptr.is_null() {
+                let mut len = 0usize;
+                while *ptr.add(len) != 0 {
+                    len += 1;
+                }
+                let s = String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len));
+                GlobalUnlock(handle);
+                Some(s)
             } else {
                 None
             }
-        })
-        .collect();
-    // Sort newest-first by filename (Snaply_YYYYMMDD_HHMMSS.png)
-    items.sort_by(|a, b| b.0.file_name().cmp(&a.0.file_name()));
-    items
+        } else {
+            None
+        };
+        CloseClipboard();
+
+        let Some(text) = text else {
+            return;
+        };
+        if text.trim().is_empty() {
+            return;
+        }
+
+        // Deduplicate if identical to the latest text clip
+        for (path, _, _) in list_history_files().into_iter().take(5) {
+            if path.extension().and_then(|e| e.to_str()) == Some("txt") {
+                if let Ok(existing) = fs::read_to_string(&path) {
+                    if existing == text {
+                        return;
+                    }
+                }
+                break;
+            }
+        }
+
+        let dir = screenshots_dir();
+        if fs::create_dir_all(&dir).is_err() {
+            return;
+        }
+        let mut st: windows_sys::Win32::Foundation::SYSTEMTIME = std::mem::zeroed();
+        GetLocalTime(&mut st);
+        let filename = format!(
+            "Clip_{:04}{:02}{:02}_{:02}{:02}{:02}_{:03}.txt",
+            st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds
+        );
+        if fs::write(dir.join(filename), text.as_bytes()).is_ok() {
+            enforce_storage_limit();
+        }
+    }
+}
+
+pub fn copy_text_to_clipboard(text: &str) -> bool {
+    unsafe {
+        let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+        let bytes = wide.len() * 2;
+        let hmem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        if hmem.is_null() {
+            return false;
+        }
+        let ptr = GlobalLock(hmem) as *mut u16;
+        if ptr.is_null() {
+            return false;
+        }
+        copy_nonoverlapping(wide.as_ptr(), ptr, wide.len());
+        GlobalUnlock(hmem);
+
+        if OpenClipboard(null_mut()) != 0 {
+            EmptyClipboard();
+            SetClipboardData(CF_UNICODETEXT, hmem);
+            CloseClipboard();
+            return true;
+        }
+        false
+    }
 }
 
 pub(crate) fn decode_png_rgba(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
@@ -278,12 +370,21 @@ unsafe fn create_thumb_bmp(hdc: HDC, path: &Path) -> Option<(HBITMAP, u32, u32)>
     Some((thumb_bmp, w, h))
 }
 
+enum ItemKind {
+    Image {
+        dims: Option<(u32, u32)>,
+        thumb: Option<HBITMAP>,
+    },
+    Text {
+        content: String,
+    },
+}
+
 struct HistoryItem {
     path: PathBuf,
     name: String,
     size_bytes: u64,
-    dims: Option<(u32, u32)>,
-    thumb: Option<HBITMAP>,
+    kind: ItemKind,
 }
 
 pub enum HistoryAction {
@@ -311,35 +412,44 @@ struct HistoryState {
 impl HistoryState {
     unsafe fn load_items(&mut self, hdc: HDC) {
         for it in &self.items {
-            if let Some(bmp) = it.thumb {
+            if let ItemKind::Image { thumb: Some(bmp), .. } = it.kind {
                 DeleteObject(bmp as _);
             }
         }
-        let files = list_screenshot_files();
-        self.total_bytes = files.iter().map(|(_, s)| *s).sum();
+        let files = list_history_files();
+        self.total_bytes = files.iter().map(|(_, s, _)| *s).sum();
+        let mut img_idx = 0usize;
         self.items = files
             .into_iter()
-            .enumerate()
-            .map(|(idx, (path, size_bytes))| {
+            .filter_map(|(path, size_bytes, _)| {
                 let name = path
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                // Pre-decode thumbnails for the first 40 items for instant display
-                let (thumb, dims) = if idx < 40 {
-                    match create_thumb_bmp(hdc, &path) {
-                        Some((bmp, w, h)) => (Some(bmp), Some((w, h))),
-                        None => (None, None),
-                    }
+                if name.ends_with(".png") {
+                    let (thumb, dims) = if img_idx < 40 {
+                        match create_thumb_bmp(hdc, &path) {
+                            Some((bmp, w, h)) => (Some(bmp), Some((w, h))),
+                            None => (None, None),
+                        }
+                    } else {
+                        (None, None)
+                    };
+                    img_idx += 1;
+                    Some(HistoryItem {
+                        path,
+                        name,
+                        size_bytes,
+                        kind: ItemKind::Image { dims, thumb },
+                    })
                 } else {
-                    (None, None)
-                };
-                HistoryItem {
-                    path,
-                    name,
-                    size_bytes,
-                    dims,
-                    thumb,
+                    let content = fs::read_to_string(&path).ok()?;
+                    Some(HistoryItem {
+                        path,
+                        name,
+                        size_bytes,
+                        kind: ItemKind::Text { content },
+                    })
                 }
             })
             .collect();
@@ -347,7 +457,7 @@ impl HistoryState {
 
     unsafe fn release(&mut self) {
         for it in &self.items {
-            if let Some(bmp) = it.thumb {
+            if let ItemKind::Image { thumb: Some(bmp), .. } = it.kind {
                 DeleteObject(bmp as _);
             }
         }
@@ -640,7 +750,7 @@ unsafe extern "system" fn history_wnd_proc(
                     );
                 }
                 ID_BTN_CLEAR_ALL => {
-                    for (path, _) in list_screenshot_files() {
+                    for (path, _, _) in list_history_files() {
                         let _ = fs::remove_file(path);
                     }
                     if OpenClipboard(null_mut()) != 0 {
@@ -696,13 +806,19 @@ unsafe extern "system" fn history_wnd_proc(
                         ReleaseDC(hwnd, hdc);
                         update_scrollbar(hwnd, state);
                         InvalidateRect(hwnd, null_mut(), 0);
-                    } else if x >= rc.right - 122 {
+                    } else if x >= rc.right - 122
+                        && matches!(state.items[idx].kind, ItemKind::Image { .. })
+                    {
                         let path = state.items[idx].path.clone();
                         state.action = HistoryAction::Edit(path);
                         DestroyWindow(hwnd);
                     } else {
                         let path = state.items[idx].path.clone();
-                        if copy_png_to_clipboard(&path) {
+                        let ok = match &state.items[idx].kind {
+                            ItemKind::Image { .. } => copy_png_to_clipboard(&path),
+                            ItemKind::Text { content } => copy_text_to_clipboard(content),
+                        };
+                        if ok {
                             state.action = HistoryAction::Paste(path);
                         }
                         DestroyWindow(hwnd);
@@ -741,11 +857,15 @@ unsafe extern "system" fn history_wnd_proc(
             } else {
                 format!("{} MB", state.max_mb)
             };
+            let img_count = state
+                .items
+                .iter()
+                .filter(|i| matches!(i.kind, ItemKind::Image { .. }))
+                .count();
+            let txt_count = state.items.len() - img_count;
             let stats = format!(
-                "Đang lưu: {} ảnh ({:.2} MB / {}) — Bấm vào ảnh để copy",
-                state.items.len(),
-                total_mb,
-                limit_txt
+                "Đang lưu: {} ảnh, {} chữ ({:.2} MB / {}) — Bấm để dán",
+                img_count, txt_count, total_mb, limit_txt
             );
             let mut stats_rc = RECT {
                 left: 12,
@@ -778,75 +898,116 @@ unsafe extern "system" fn history_wnd_proc(
                 };
                 FillRect(hdc, &card_rc, state.card_brush);
 
-                // Lazy-decode thumbnail if scrolled into view
-                if item.thumb.is_none() {
-                    if let Some((bmp, w, h)) = create_thumb_bmp(hdc, &item.path) {
-                        item.thumb = Some(bmp);
-                        item.dims = Some((w, h));
+                match &mut item.kind {
+                    ItemKind::Image { dims, thumb } => {
+                        if thumb.is_none() {
+                            if let Some((bmp, w, h)) = create_thumb_bmp(hdc, &item.path) {
+                                *thumb = Some(bmp);
+                                *dims = Some((w, h));
+                            }
+                        }
+                        if let Some(bmp) = *thumb {
+                            SelectObject(mem_dc, bmp as _);
+                            BitBlt(hdc, 18, top + 5, THUMB_W, THUMB_H, mem_dc, 0, 0, SRCCOPY);
+                        }
+
+                        SelectObject(hdc, state.font as _);
+                        SetTextColor(hdc, 0x00FFFFFF);
+                        let mut name_rc = RECT {
+                            left: 156,
+                            top: top + 12,
+                            right: rc.right - 128,
+                            bottom: top + 36,
+                        };
+                        let mut name_w = wide_null(&item.name);
+                        DrawTextW(
+                            hdc,
+                            name_w.as_mut_ptr(),
+                            -1,
+                            &mut name_rc,
+                            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+                        );
+
+                        SelectObject(hdc, state.font_small as _);
+                        SetTextColor(hdc, 0x00AAAAAA);
+                        let kb = (item.size_bytes as f64) / 1024.0;
+                        let dims_txt = match *dims {
+                            Some((w, h)) => format!("{}x{} px • {:.0} KB", w, h, kb),
+                            None => format!("{:.0} KB", kb),
+                        };
+                        let mut info_rc = RECT {
+                            left: 156,
+                            top: top + 40,
+                            right: rc.right - 128,
+                            bottom: top + 64,
+                        };
+                        let mut info_w = wide_null(&dims_txt);
+                        DrawTextW(
+                            hdc,
+                            info_w.as_mut_ptr(),
+                            -1,
+                            &mut info_rc,
+                            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+                        );
+
+                        let mut edit_rc = RECT {
+                            left: rc.right - 120,
+                            top: top + 24,
+                            right: rc.right - 58,
+                            bottom: top + 54,
+                        };
+                        FillRect(hdc, &edit_rc, state.edit_brush);
+                        SetTextColor(hdc, 0x00FFFFFF);
+                        let mut edit_w = wide_null("Vẽ/Sửa");
+                        DrawTextW(
+                            hdc,
+                            edit_w.as_mut_ptr(),
+                            -1,
+                            &mut edit_rc,
+                            windows_sys::Win32::Graphics::Gdi::DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                        );
+                    }
+                    ItemKind::Text { content } => {
+                        let mut badge_rc = RECT {
+                            left: 18,
+                            top: top + 12,
+                            right: 68,
+                            bottom: top + 34,
+                        };
+                        let badge_br = CreateSolidBrush(0x00554422);
+                        FillRect(hdc, &badge_rc, badge_br);
+                        DeleteObject(badge_br as _);
+
+                        SelectObject(hdc, state.font_small as _);
+                        SetTextColor(hdc, 0x00FFD54F);
+                        let mut btxt = wide_null("CHỮ");
+                        DrawTextW(
+                            hdc,
+                            btxt.as_mut_ptr(),
+                            -1,
+                            &mut badge_rc,
+                            windows_sys::Win32::Graphics::Gdi::DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                        );
+
+                        SelectObject(hdc, state.font as _);
+                        SetTextColor(hdc, 0x00F0F0F0);
+                        let preview: String = content.chars().take(240).collect();
+                        let mut txt_rc = RECT {
+                            left: 78,
+                            top: top + 10,
+                            right: rc.right - 64,
+                            bottom: bottom - 8,
+                        };
+                        let mut txt_w = wide_null(&preview);
+                        DrawTextW(
+                            hdc,
+                            txt_w.as_mut_ptr(),
+                            -1,
+                            &mut txt_rc,
+                            DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS | DT_NOPREFIX,
+                        );
                     }
                 }
-                if let Some(bmp) = item.thumb {
-                    SelectObject(mem_dc, bmp as _);
-                    BitBlt(hdc, 18, top + 5, THUMB_W, THUMB_H, mem_dc, 0, 0, SRCCOPY);
-                }
-
-                // Text info
-                SelectObject(hdc, state.font as _);
-                SetTextColor(hdc, 0x00FFFFFF);
-                let mut name_rc = RECT {
-                    left: 156,
-                    top: top + 12,
-                    right: rc.right - 128,
-                    bottom: top + 36,
-                };
-                let mut name_w = wide_null(&item.name);
-                DrawTextW(
-                    hdc,
-                    name_w.as_mut_ptr(),
-                    -1,
-                    &mut name_rc,
-                    DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-                );
-
-                SelectObject(hdc, state.font_small as _);
-                SetTextColor(hdc, 0x00AAAAAA);
-                let kb = (item.size_bytes as f64) / 1024.0;
-                let dims_txt = match item.dims {
-                    Some((w, h)) => format!("{}x{} px • {:.0} KB", w, h, kb),
-                    None => format!("{:.0} KB", kb),
-                };
-                let mut info_rc = RECT {
-                    left: 156,
-                    top: top + 40,
-                    right: rc.right - 128,
-                    bottom: top + 64,
-                };
-                let mut info_w = wide_null(&dims_txt);
-                DrawTextW(
-                    hdc,
-                    info_w.as_mut_ptr(),
-                    -1,
-                    &mut info_rc,
-                    DT_LEFT | DT_VCENTER | DT_SINGLELINE,
-                );
-
-                // Edit/Draw button
-                let mut edit_rc = RECT {
-                    left: rc.right - 120,
-                    top: top + 24,
-                    right: rc.right - 58,
-                    bottom: top + 54,
-                };
-                FillRect(hdc, &edit_rc, state.edit_brush);
-                SetTextColor(hdc, 0x00FFFFFF);
-                let mut edit_w = wide_null("Vẽ/Sửa");
-                DrawTextW(
-                    hdc,
-                    edit_w.as_mut_ptr(),
-                    -1,
-                    &mut edit_rc,
-                    windows_sys::Win32::Graphics::Gdi::DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-                );
 
                 // Delete button
                 let mut del_rc = RECT {
