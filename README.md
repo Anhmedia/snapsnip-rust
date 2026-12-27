@@ -33,6 +33,7 @@
      - **`O`** (or `2`): Circle / Ellipse
      - **`A`** (or `3`): Arrow
      - **`P`** (or `4`): Freehand Pen
+     - **`T`** (or `5`): Text (type directly, drag box to move, drag corner handle or scroll wheel to resize)
      - **`F`**: Toggle **Outline (Hollow)** ↔ **Filled (Solid)**
      - **`C`**: Cycle colors (Red → Yellow → Green → Blue → White)
      - **`Z`**: Undo last stroke
@@ -79,6 +80,7 @@ Output binary: `target\release\snapsnip-rust.exe`.
      - **`O`** (hoặc `2`): Khoanh tròn / Elip
      - **`A`** (hoặc `3`): Mũi tên
      - **`P`** (hoặc `4`): Bút vẽ tự do
+     - **`T`** (hoặc `5`): Gõ chữ (nhập trực tiếp, kéo khung để di chuyển, nắm góc dưới phải hoặc lăn chuột để chỉnh cỡ chữ)
      - **`F`**: Chuyển nhanh **Rỗng (viền)** ↔ **Đặc (tô màu)**
      - **`C`**: Đổi màu nhanh (Đỏ → Vàng → Xanh lá → Xanh dương → Trắng)
      - **`Z`**: Hoàn tác nét vừa vẽ (Undo)

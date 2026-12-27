@@ -10,9 +10,9 @@ use windows_sys::Win32::Graphics::Gdi::{
     CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, Ellipse, EndPaint, FillRect, GdiFlush,
     GetDC, GetStockObject, IntersectClipRect, InvalidateRect, LineTo, MoveToEx, Polygon,
     Rectangle, ReleaseDC, RestoreDC, SaveDC, SelectObject, SetBkColor, SetBkMode, SetTextColor,
-    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS, DT_CENTER, DT_SINGLELINE,
-    DT_VCENTER, HBITMAP, HBRUSH, HDC, HFONT, HPEN, NULL_BRUSH, OPAQUE, PAINTSTRUCT, PS_SOLID,
-    SRCCOPY, TRANSPARENT,
+    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS, DT_CALCRECT, DT_CENTER,
+    DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_TOP, DT_VCENTER, HBITMAP, HBRUSH, HDC, HFONT, HPEN,
+    NULL_BRUSH, OPAQUE, PAINTSTRUCT, PS_DASH, PS_SOLID, SRCCOPY, TRANSPARENT,
 };
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
@@ -21,16 +21,18 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, ReleaseCapture, SetCapture, VK_CONTROL, VK_ESCAPE, VK_RETURN, VK_SPACE,
+    GetAsyncKeyState, ReleaseCapture, SetCapture, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_RETURN,
+    VK_SPACE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
     GetSystemMetrics, GetWindowLongPtrW, IsWindow, LoadCursorW, PostMessageW, RegisterClassExW,
     SetForegroundWindow, SetWindowLongPtrW, ShowWindow, TranslateMessage, CREATESTRUCTW,
     CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, IDC_CROSS, MSG, SM_CXVIRTUALSCREEN,
-    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_SHOW, WM_CREATE, WM_DESTROY,
-    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
-    WM_PAINT, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_SHOW, WM_CHAR, WM_CREATE,
+    WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 
 const CF_DIB: u32 = 8;
@@ -55,6 +57,14 @@ enum Tool {
     Ellipse,
     Arrow,
     Pen,
+    Text,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TextDrag {
+    None,
+    Move { offset_x: i32, offset_y: i32 },
+    Resize { start_y: i32, start_size: i32 },
 }
 
 #[derive(Clone)]
@@ -81,6 +91,12 @@ enum Shape {
         pts: Vec<POINT>,
         color: COLORREF,
     },
+    Text {
+        pos: POINT,
+        text: String,
+        font_size: i32,
+        color: COLORREF,
+    },
 }
 
 struct OverlayState {
@@ -104,6 +120,8 @@ struct OverlayState {
     color_idx: usize,
     shapes: Vec<Shape>,
     active_shape: Option<Shape>,
+    editing_text_idx: Option<usize>,
+    text_drag: TextDrag,
     font: HFONT,
     border_pen: HPEN,
 }
@@ -142,7 +160,7 @@ impl OverlayState {
 
     fn toolbar_rect(&self) -> Option<RECT> {
         let r = self.sel_rect?;
-        let tb_w = 740;
+        let tb_w = 820;
         let tb_h = 40;
         let center_x = (r.left + r.right) / 2 - tb_w / 2;
         let left = center_x.clamp(8, (self.width - tb_w - 8).max(8));
@@ -319,6 +337,94 @@ unsafe fn draw_shape(hdc: HDC, shape: &Shape) {
             SelectObject(hdc, old_pen);
             DeleteObject(pen as _);
         }
+        Shape::Text {
+            pos,
+            text,
+            font_size,
+            color,
+        } => {
+            let display = if text.is_empty() { " " } else { text.as_str() };
+            let font_name = wide_null("Segoe UI");
+            let f = CreateFontW(
+                *font_size,
+                0,
+                0,
+                0,
+                700,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                font_name.as_ptr(),
+            );
+            let old_font = SelectObject(hdc, f as _);
+            SetBkMode(hdc, TRANSPARENT as i32);
+            SetTextColor(hdc, *color);
+            let mut wtxt = wide_null(display);
+            let mut rc = RECT {
+                left: pos.x,
+                top: pos.y,
+                right: pos.x + 2000,
+                bottom: pos.y + 500,
+            };
+            DrawTextW(
+                hdc,
+                wtxt.as_mut_ptr(),
+                -1,
+                &mut rc,
+                DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            SelectObject(hdc, old_font);
+            DeleteObject(f as _);
+        }
+    }
+}
+
+unsafe fn text_bounds(hdc: HDC, pos: POINT, text: &str, font_size: i32) -> RECT {
+    let display = if text.is_empty() { "Chữ" } else { text };
+    let font_name = wide_null("Segoe UI");
+    let f = CreateFontW(
+        font_size,
+        0,
+        0,
+        0,
+        700,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        font_name.as_ptr(),
+    );
+    let old_font = SelectObject(hdc, f as _);
+    let mut wtxt = wide_null(display);
+    let mut rc = RECT {
+        left: pos.x,
+        top: pos.y,
+        right: pos.x + 2000,
+        bottom: pos.y + 500,
+    };
+    DrawTextW(
+        hdc,
+        wtxt.as_mut_ptr(),
+        -1,
+        &mut rc,
+        DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX | DT_CALCRECT,
+    );
+    SelectObject(hdc, old_font);
+    DeleteObject(f as _);
+    RECT {
+        left: (rc.left - 4),
+        top: (rc.top - 2),
+        right: (rc.right + 8).max(rc.left + 28),
+        bottom: (rc.bottom + 2).max(rc.top + font_size + 4),
     }
 }
 
@@ -396,6 +502,8 @@ pub fn run_capture() -> Option<(i32, i32, PathBuf)> {
             color_idx: 0,
             shapes: Vec::new(),
             active_shape: None,
+            editing_text_idx: None,
+            text_drag: TextDrag::None,
             font,
             border_pen,
         });
@@ -488,20 +596,26 @@ pub fn run_capture() -> Option<(i32, i32, PathBuf)> {
 
 unsafe fn handle_toolbar_click(hwnd: HWND, state: &mut OverlayState, pt: POINT, tb: RECT) {
     let rel_x = pt.x - tb.left;
-    // 8 buttons across 740px with generous spacing
+    // Commit active text editing when clicking another tool
+    state.editing_text_idx = None;
+    state.shapes.retain(|s| !matches!(s, Shape::Text { text, .. } if text.is_empty()));
+
+    // 9 buttons across 820px
     if rel_x < 106 {
         state.tool = Tool::Rect;
     } else if rel_x < 186 {
         state.tool = Tool::Ellipse;
     } else if rel_x < 284 {
         state.tool = Tool::Arrow;
-    } else if rel_x < 360 {
+    } else if rel_x < 358 {
         state.tool = Tool::Pen;
-    } else if rel_x < 460 {
+    } else if rel_x < 438 {
+        state.tool = Tool::Text;
+    } else if rel_x < 538 {
         state.filled = !state.filled;
-    } else if rel_x < 560 {
+    } else if rel_x < 636 {
         state.color_idx = (state.color_idx + 1) % PALETTE.len();
-    } else if rel_x < 650 {
+    } else if rel_x < 726 {
         state.shapes.pop();
     } else {
         state.confirmed = true;
@@ -531,9 +645,49 @@ unsafe extern "system" fn overlay_wnd_proc(
 
     match msg {
         WM_ERASEBKGND => 1,
+        WM_CHAR => {
+            if state.phase == Phase::Annotating {
+                if let Some(idx) = state.editing_text_idx {
+                    if let Some(Shape::Text { text, .. }) = state.shapes.get_mut(idx) {
+                        if let Some(ch) = char::from_u32(wparam as u32) {
+                            if ch == '\x08' {
+                                text.pop();
+                            } else if !ch.is_control() {
+                                text.push(ch);
+                            }
+                            InvalidateRect(hwnd, null_mut(), 0);
+                        }
+                    }
+                }
+            }
+            0
+        }
         WM_KEYDOWN => {
             let vk = wparam as u32;
             let ctrl = GetAsyncKeyState(VK_CONTROL as i32) < 0;
+
+            if let Some(idx) = state.editing_text_idx {
+                if vk == VK_RETURN as u32 || vk == VK_ESCAPE as u32 {
+                    state.editing_text_idx = None;
+                    state.shapes.retain(|s| !matches!(s, Shape::Text { text, .. } if text.is_empty()));
+                    InvalidateRect(hwnd, null_mut(), 0);
+                    return 0;
+                } else if vk == VK_DELETE as u32 {
+                    if idx < state.shapes.len() {
+                        state.shapes.remove(idx);
+                    }
+                    state.editing_text_idx = None;
+                    InvalidateRect(hwnd, null_mut(), 0);
+                    return 0;
+                } else if vk == b'Z' as u32 && ctrl {
+                    state.shapes.pop();
+                    state.editing_text_idx = None;
+                    InvalidateRect(hwnd, null_mut(), 0);
+                    return 0;
+                }
+                return 0; // Let TranslateMessage -> WM_CHAR handle typing
+            }
+
             if vk == VK_ESCAPE as u32 {
                 state.confirmed = false;
                 DestroyWindow(hwnd);
@@ -547,6 +701,7 @@ unsafe extern "system" fn overlay_wnd_proc(
                     x if x == b'O' as u32 || x == b'2' as u32 => state.tool = Tool::Ellipse,
                     x if x == b'A' as u32 || x == b'3' as u32 => state.tool = Tool::Arrow,
                     x if x == b'P' as u32 || x == b'4' as u32 => state.tool = Tool::Pen,
+                    x if x == b'T' as u32 || x == b'5' as u32 => state.tool = Tool::Text,
                     x if x == b'F' as u32 => state.filled = !state.filled,
                     x if x == b'C' as u32 && !ctrl => {
                         state.color_idx = (state.color_idx + 1) % PALETTE.len();
@@ -562,6 +717,19 @@ unsafe extern "system" fn overlay_wnd_proc(
                     _ => {}
                 }
                 InvalidateRect(hwnd, null_mut(), 0);
+            }
+            0
+        }
+        WM_MOUSEWHEEL => {
+            if state.phase == Phase::Annotating {
+                if let Some(idx) = state.editing_text_idx {
+                    if let Some(Shape::Text { font_size, .. }) = state.shapes.get_mut(idx) {
+                        let delta = ((wparam >> 16) as i16) as i32;
+                        let step = if delta > 0 { 2 } else { -2 };
+                        *font_size = (*font_size + step).clamp(12, 120);
+                        InvalidateRect(hwnd, null_mut(), 0);
+                    }
+                }
             }
             0
         }
@@ -597,6 +765,74 @@ unsafe extern "system" fn overlay_wnd_proc(
                 }
                 if let Some(sel) = state.sel_rect {
                     if pt_in_rect(pt, sel) {
+                        // Check if clicking an existing text box or its resize handle
+                        let mut hit_idx: Option<usize> = None;
+                        let mut hit_resize = false;
+                        for (i, s) in state.shapes.iter().enumerate().rev() {
+                            if let Shape::Text {
+                                pos,
+                                text,
+                                font_size,
+                                ..
+                            } = s
+                            {
+                                let b = text_bounds(state.paint_dc, *pos, text, *font_size);
+                                let handle = RECT {
+                                    left: b.right - 10,
+                                    top: b.bottom - 10,
+                                    right: b.right + 10,
+                                    bottom: b.bottom + 10,
+                                };
+                                if pt_in_rect(pt, handle) {
+                                    hit_idx = Some(i);
+                                    hit_resize = true;
+                                    break;
+                                } else if pt_in_rect(pt, b) {
+                                    hit_idx = Some(i);
+                                    break;
+                                }
+                            }
+                        }
+
+                        if let Some(idx) = hit_idx {
+                            state.editing_text_idx = Some(idx);
+                            state.dragging = true;
+                            SetCapture(hwnd);
+                            if let Shape::Text { pos, font_size, .. } = state.shapes[idx] {
+                                state.text_drag = if hit_resize {
+                                    TextDrag::Resize {
+                                        start_y: pt.y,
+                                        start_size: font_size,
+                                    }
+                                } else {
+                                    TextDrag::Move {
+                                        offset_x: pt.x - pos.x,
+                                        offset_y: pt.y - pos.y,
+                                    }
+                                };
+                            }
+                            InvalidateRect(hwnd, null_mut(), 0);
+                            return 0;
+                        }
+
+                        // Commit previous empty text if clicking elsewhere
+                        state.editing_text_idx = None;
+                        state.shapes.retain(|s| !matches!(s, Shape::Text { text, .. } if text.is_empty()));
+
+                        if state.tool == Tool::Text {
+                            let color = state.current_color();
+                            state.shapes.push(Shape::Text {
+                                pos: pt,
+                                text: String::new(),
+                                font_size: 24,
+                                color,
+                            });
+                            state.editing_text_idx = Some(state.shapes.len() - 1);
+                            state.text_drag = TextDrag::None;
+                            InvalidateRect(hwnd, null_mut(), 0);
+                            return 0;
+                        }
+
                         state.dragging = true;
                         SetCapture(hwnd);
                         let color = state.current_color();
@@ -624,6 +860,7 @@ unsafe extern "system" fn overlay_wnd_proc(
                                 pts: vec![pt],
                                 color,
                             },
+                            Tool::Text => unreachable!(),
                         });
                         InvalidateRect(hwnd, null_mut(), 0);
                     }
@@ -642,12 +879,34 @@ unsafe extern "system" fn overlay_wnd_proc(
                         x: x.clamp(sel.left, sel.right),
                         y: y.clamp(sel.top, sel.bottom),
                     };
-                    if let Some(ref mut shape) = state.active_shape {
+                    if state.text_drag != TextDrag::None {
+                        if let Some(idx) = state.editing_text_idx {
+                            if let Some(Shape::Text { pos, font_size, .. }) =
+                                state.shapes.get_mut(idx)
+                            {
+                                match state.text_drag {
+                                    TextDrag::Move { offset_x, offset_y } => {
+                                        pos.x = (pt.x - offset_x).clamp(sel.left, sel.right - 20);
+                                        pos.y = (pt.y - offset_y).clamp(sel.top, sel.bottom - 20);
+                                    }
+                                    TextDrag::Resize {
+                                        start_y,
+                                        start_size,
+                                    } => {
+                                        *font_size =
+                                            (start_size + (pt.y - start_y)).clamp(12, 120);
+                                    }
+                                    TextDrag::None => {}
+                                }
+                            }
+                        }
+                    } else if let Some(ref mut shape) = state.active_shape {
                         match shape {
                             Shape::Rect { b, .. }
                             | Shape::Ellipse { b, .. }
                             | Shape::Arrow { b, .. } => *b = pt,
                             Shape::Pen { pts, .. } => pts.push(pt),
+                            Shape::Text { .. } => {}
                         }
                     }
                 }
@@ -675,8 +934,11 @@ unsafe extern "system" fn overlay_wnd_proc(
                         DestroyWindow(hwnd);
                         return 0;
                     }
-                } else if let Some(shape) = state.active_shape.take() {
-                    state.shapes.push(shape);
+                } else {
+                    state.text_drag = TextDrag::None;
+                    if let Some(shape) = state.active_shape.take() {
+                        state.shapes.push(shape);
+                    }
                 }
                 InvalidateRect(hwnd, null_mut(), 0);
             }
@@ -728,6 +990,35 @@ unsafe extern "system" fn overlay_wnd_proc(
                     }
                     if let Some(ref s) = state.active_shape {
                         draw_shape(state.paint_dc, s);
+                    }
+                    if let Some(idx) = state.editing_text_idx {
+                        if let Some(Shape::Text {
+                            pos,
+                            text,
+                            font_size,
+                            ..
+                        }) = state.shapes.get(idx)
+                        {
+                            let b = text_bounds(state.paint_dc, *pos, text, *font_size);
+                            let dash_pen = CreatePen(PS_DASH, 1, 0x00FFAE00);
+                            let old_p = SelectObject(state.paint_dc, dash_pen as _);
+                            let old_b = SelectObject(state.paint_dc, GetStockObject(NULL_BRUSH));
+                            Rectangle(state.paint_dc, b.left, b.top, b.right, b.bottom);
+                            SelectObject(state.paint_dc, old_b);
+                            SelectObject(state.paint_dc, old_p);
+                            DeleteObject(dash_pen as _);
+
+                            // Bottom-right resize handle
+                            let hrc = RECT {
+                                left: b.right - 5,
+                                top: b.bottom - 5,
+                                right: b.right + 5,
+                                bottom: b.bottom + 5,
+                            };
+                            let hbr = CreateSolidBrush(0x00FFAE00);
+                            FillRect(state.paint_dc, &hrc, hbr);
+                            DeleteObject(hbr as _);
+                        }
                     }
                     RestoreDC(state.paint_dc, saved);
 
@@ -784,15 +1075,16 @@ unsafe extern "system" fn overlay_wnd_proc(
                     DeleteObject(tb_brush as _);
 
                     let fill_lbl = if state.filled { "[F] Đặc" } else { "[F] Rỗng" };
-                    let buttons: [(&str, bool, i32, i32); 8] = [
+                    let buttons: [(&str, bool, i32, i32); 9] = [
                         ("[R] Chữ nhật", state.tool == Tool::Rect, 8, 104),
                         ("[O] Tròn", state.tool == Tool::Ellipse, 108, 184),
                         ("[A] Mũi tên", state.tool == Tool::Arrow, 188, 282),
-                        ("[P] Bút", state.tool == Tool::Pen, 286, 358),
-                        (fill_lbl, state.filled, 362, 458),
-                        ("[C] Màu", false, 462, 558),
-                        ("[Z] Undo", false, 562, 648),
-                        ("✓ Xong", false, 652, 732),
+                        ("[P] Bút", state.tool == Tool::Pen, 286, 356),
+                        ("[T] Chữ", state.tool == Tool::Text, 360, 436),
+                        (fill_lbl, state.filled, 440, 536),
+                        ("[C] Màu", false, 540, 634),
+                        ("[Z] Undo", false, 638, 724),
+                        ("✓ Xong", false, 728, 812),
                     ];
 
                     let old_font = SelectObject(state.paint_dc, state.font as _);
@@ -809,7 +1101,7 @@ unsafe extern "system" fn overlay_wnd_proc(
                             let act_br = CreateSolidBrush(0x007A4E00);
                             FillRect(state.paint_dc, &brc, act_br);
                             DeleteObject(act_br as _);
-                        } else if idx == 7 {
+                        } else if idx == 8 {
                             let ok_br = CreateSolidBrush(0x002E7D32);
                             FillRect(state.paint_dc, &brc, ok_br);
                             DeleteObject(ok_br as _);
@@ -818,7 +1110,7 @@ unsafe extern "system" fn overlay_wnd_proc(
                             FillRect(state.paint_dc, &brc, idle_br);
                             DeleteObject(idle_br as _);
                         }
-                        if idx == 5 {
+                        if idx == 6 {
                             let sw_rc = RECT {
                                 left: brc.left + 8,
                                 top: brc.top + 8,
@@ -1081,6 +1373,8 @@ pub fn edit_png_file(path: &std::path::Path) -> Option<(i32, i32, PathBuf)> {
             color_idx: 0,
             shapes: Vec::new(),
             active_shape: None,
+            editing_text_idx: None,
+            text_drag: TextDrag::None,
             font,
             border_pen,
         });
