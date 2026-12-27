@@ -7,7 +7,7 @@ use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPAR
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreatePen,
     CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetDC,
-    InvalidateRect, ReleaseDC, RoundRect, SelectObject, SetBkColor, SetBkMode, SetStretchBltMode,
+    IntersectClipRect, InvalidateRect, ReleaseDC, RoundRect, SelectObject, SetBkColor, SetBkMode, SetStretchBltMode,
     SetTextColor, StretchBlt, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, DT_CENTER,
     DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, HALFTONE,
     HBITMAP, HBRUSH, HDC, HFONT, HPEN, PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
@@ -394,6 +394,15 @@ pub fn copy_png_to_clipboard(path: &Path) -> bool {
     }
 }
 
+/// Vị trí và cỡ ảnh khi thu vừa khung nhỏ: giữ tỉ lệ, canh giữa, không phóng to.
+fn fit_thumb(w: u32, h: u32) -> (i32, i32, i32, i32) {
+    let (w, h) = (w.max(1) as f64, h.max(1) as f64);
+    let scale = (THUMB_W as f64 / w).min(THUMB_H as f64 / h).min(1.0);
+    let tw = ((w * scale).round() as i32).clamp(1, THUMB_W);
+    let th = ((h * scale).round() as i32).clamp(1, THUMB_H);
+    ((THUMB_W - tw) / 2, (THUMB_H - th) / 2, tw, th)
+}
+
 unsafe fn create_thumb_bmp(hdc: HDC, path: &Path) -> Option<(HBITMAP, u32, u32)> {
     let (w, h, rgba) = decode_png_rgba(path)?;
     let bmi_src = BITMAPINFO {
@@ -449,13 +458,18 @@ unsafe fn create_thumb_bmp(hdc: HDC, path: &Path) -> Option<(HBITMAP, u32, u32)>
     let dst_dc = CreateCompatibleDC(hdc);
     SelectObject(src_dc, src_bmp as _);
     SelectObject(dst_dc, thumb_bmp as _);
+    let frame = RECT { left: 0, top: 0, right: THUMB_W, bottom: THUMB_H };
+    let frame_br = CreateSolidBrush(0x00201814);
+    FillRect(dst_dc, &frame, frame_br);
+    DeleteObject(frame_br as _);
+    let (tx, ty, tw, th) = fit_thumb(w, h);
     SetStretchBltMode(dst_dc, HALFTONE as i32);
     StretchBlt(
         dst_dc,
-        0,
-        0,
-        THUMB_W,
-        THUMB_H,
+        tx,
+        ty,
+        tw,
+        th,
         src_dc,
         0,
         0,
@@ -1099,7 +1113,8 @@ unsafe extern "system" fn history_wnd_proc(
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE,
             );
 
-            // Cards
+            // Cards: chỉ vẽ dưới thanh đầu, để thẻ đang cuộn không đè lên dòng thống kê
+            IntersectClipRect(hdc, 0, HEADER_H - 5, rc.right, rc.bottom);
             let mem_dc = CreateCompatibleDC(hdc);
             for (i, item) in state.items.iter_mut().enumerate() {
                 let top = HEADER_H + (i as i32) * CARD_H - state.scroll_y;
@@ -1275,5 +1290,22 @@ unsafe extern "system" fn history_wnd_proc(
             0
         }
         _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thumb_keeps_ratio_and_stays_inside() {
+        assert_eq!(fit_thumb(1920, 1080), (0, 0, 128, 72));
+        assert_eq!(fit_thumb(649, 693), (30, 0, 67, 72));
+        assert_eq!(fit_thumb(40, 20), (44, 26, 40, 20));
+        for (w, h) in [(4000, 10), (10, 4000), (1, 1), (0, 0)] {
+            let (x, y, tw, th) = fit_thumb(w, h);
+            assert!(x >= 0 && y >= 0 && tw >= 1 && th >= 1);
+            assert!(x + tw <= THUMB_W && y + th <= THUMB_H);
+        }
     }
 }
