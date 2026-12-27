@@ -66,7 +66,13 @@ unsafe fn add_tray_icon(hwnd: HWND) {
     nid.uID = 1;
     nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     nid.uCallbackMessage = WM_TRAYICON;
-    nid.hIcon = LoadIconW(null_mut(), IDI_APPLICATION);
+    let hinst = GetModuleHandleW(null_mut());
+    let custom_icon = LoadIconW(hinst, 1 as *const u16);
+    nid.hIcon = if !custom_icon.is_null() {
+        custom_icon
+    } else {
+        LoadIconW(null_mut(), IDI_APPLICATION)
+    };
     copy_wide_into(&mut nid.szTip, "SnapSnip Rust - Win+Shift+S / Win+V");
     Shell_NotifyIconW(NIM_ADD, &nid);
 }

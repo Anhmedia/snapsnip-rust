@@ -1,5 +1,9 @@
 # SnapSnip Rust
 
+<p align="center">
+  <img src="assets/logo.png" alt="SnapSnip Rust Logo" width="96" />
+</p>
+
 [English](#english) | [Tiếng Việt](#tiếng-việt)
 
 > Project by **Snaply Studio**: [https://studio.snaplyalbum.com/](https://studio.snaplyalbum.com/)
