@@ -7,10 +7,10 @@ use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPAR
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreatePen,
     CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetDC,
-    InvalidateRect, ReleaseDC, SelectObject, SetBkMode, SetStretchBltMode, SetTextColor,
-    StretchBlt, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, DT_END_ELLIPSIS, DT_LEFT,
-    DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, HALFTONE, HBITMAP, HBRUSH, HDC, HFONT,
-    HPEN, PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
+    InvalidateRect, ReleaseDC, RoundRect, SelectObject, SetBkColor, SetBkMode, SetStretchBltMode,
+    SetTextColor, StretchBlt, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, DT_CENTER,
+    DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, HALFTONE,
+    HBITMAP, HBRUSH, HDC, HFONT, HPEN, PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
 };
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
@@ -23,36 +23,59 @@ use windows_sys::Win32::System::Memory::{
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 use windows_sys::Win32::UI::Controls::SetScrollInfo;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_CONTROL, VK_ESCAPE,
+    SendInput, TrackMouseEvent, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
+    TME_LEAVE, TRACKMOUSEEVENT, VK_CONTROL, VK_ESCAPE,
 };
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetCursorPos,
-    GetMessageW, GetSystemMetrics, GetWindowLongPtrW, GetWindowTextW, IsWindow, PostMessageW,
-    RegisterClassExW, SetForegroundWindow, SetWindowLongPtrW, SetWindowTextW, ShowWindow,
-    TranslateMessage, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, ES_NUMBER, GWLP_USERDATA, MSG,
-    SB_LINEDOWN, SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP, SB_THUMBTRACK, SB_VERT, SCROLLINFO, SIF_PAGE,
-    SIF_POS, SIF_RANGE, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-    SM_YVIRTUALSCREEN, SW_SHOW, WM_COMMAND, WM_CREATE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN,
-    WM_LBUTTONUP, WM_MOUSEWHEEL, WM_PAINT, WM_VSCROLL, WNDCLASSEXW, WS_BORDER, WS_CAPTION,
-    WS_CHILD, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_SYSMENU, WS_VISIBLE, WS_VSCROLL,
+    GetMessageW, GetSystemMetrics, GetWindowLongPtrW, GetWindowTextW, IsWindow, LoadCursorW,
+    PostMessageW, RegisterClassExW, SendMessageW, SetCursor, SetForegroundWindow,
+    SetWindowLongPtrW, SetWindowTextW, ShowWindow, TranslateMessage, CREATESTRUCTW, CS_HREDRAW,
+    CS_VREDRAW, ES_CENTER, ES_NUMBER, GWLP_USERDATA, IDC_ARROW, IDC_HAND, MSG, SB_LINEDOWN,
+    SB_LINEUP, SB_PAGEDOWN, SB_PAGEUP, SB_THUMBTRACK, SB_VERT, SCROLLINFO, SIF_PAGE, SIF_POS,
+    SIF_RANGE, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    SW_SHOW, WM_COMMAND, WM_CREATE, WM_CTLCOLOREDIT, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_SETFONT, WM_VSCROLL,
+    WNDCLASSEXW, WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WS_SYSMENU, WS_VISIBLE, WS_VSCROLL,
 };
+
+const WM_MOUSELEAVE: u32 = 0x02A3;
+
+#[link(name = "dwmapi")]
+extern "system" {
+    fn DwmSetWindowAttribute(
+        hwnd: HWND,
+        dw_attribute: u32,
+        pv_attribute: *const std::ffi::c_void,
+        cb_attribute: u32,
+    ) -> i32;
+}
 
 use crate::capture::screenshots_dir;
 
 const CF_DIB: u32 = 8;
 const CF_UNICODETEXT: u32 = 13;
 const ID_EDIT_MB: usize = 2001;
-const ID_BTN_SAVE: usize = 2002;
-const ID_BTN_FOLDER: usize = 2003;
-const ID_BTN_CLEAR_ALL: usize = 2004;
 
-const HEADER_H: i32 = 78;
-const CARD_H: i32 = 88;
-const WIN_W: i32 = 470;
-const WIN_H: i32 = 600;
+const HEADER_H: i32 = 86;
+const CARD_H: i32 = 94;
+const WIN_W: i32 = 500;
+const WIN_H: i32 = 620;
 const THUMB_W: i32 = 128;
 const THUMB_H: i32 = 72;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HoverTarget {
+    None,
+    SaveBtn,
+    FolderBtn,
+    ClearBtn,
+    Card(usize),
+    EditBtn(usize),
+    DelBtn(usize),
+}
 
 fn wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -476,10 +499,15 @@ struct HistoryState {
     max_mb: u64,
     scroll_y: i32,
     edit_hwnd: HWND,
+    hover: HoverTarget,
+    tracking_mouse: bool,
     font: HFONT,
     font_small: HFONT,
     bg_brush: HBRUSH,
+    header_brush: HBRUSH,
+    edit_bg_brush: HBRUSH,
     card_brush: HBRUSH,
+    card_hover_brush: HBRUSH,
     edit_brush: HBRUSH,
     del_brush: HBRUSH,
     border_pen: HPEN,
@@ -541,7 +569,10 @@ impl HistoryState {
         DeleteObject(self.font as _);
         DeleteObject(self.font_small as _);
         DeleteObject(self.bg_brush as _);
+        DeleteObject(self.header_brush as _);
+        DeleteObject(self.edit_bg_brush as _);
         DeleteObject(self.card_brush as _);
+        DeleteObject(self.card_hover_brush as _);
         DeleteObject(self.edit_brush as _);
         DeleteObject(self.del_brush as _);
         DeleteObject(self.border_pen as _);
@@ -579,13 +610,18 @@ pub fn open_history_window(prev_hwnd: HWND) -> HistoryAction {
             max_mb: load_max_mb(),
             scroll_y: 0,
             edit_hwnd: null_mut(),
+            hover: HoverTarget::None,
+            tracking_mouse: false,
             font,
             font_small,
-            bg_brush: CreateSolidBrush(0x001E1E1E),
-            card_brush: CreateSolidBrush(0x002B2B2B),
-            edit_brush: CreateSolidBrush(0x008A5A1E),
-            del_brush: CreateSolidBrush(0x003B3B8C),
-            border_pen: CreatePen(PS_SOLID, 1, 0x00444444 as COLORREF),
+            bg_brush: CreateSolidBrush(0x00201814),         // #141820
+            header_brush: CreateSolidBrush(0x002C211B),     // #1B212C
+            edit_bg_brush: CreateSolidBrush(0x00201814),    // #141820
+            card_brush: CreateSolidBrush(0x00362922),       // #222936
+            card_hover_brush: CreateSolidBrush(0x0044332A), // #2A3344
+            edit_brush: CreateSolidBrush(0x008C5B1D),       // #1D5B8C
+            del_brush: CreateSolidBrush(0x0032285C),        // #5C2832
+            border_pen: CreatePen(PS_SOLID, 1, 0x004D3A2F as COLORREF),
             action: HistoryAction::None,
         });
         state.load_items(screen_dc);
@@ -620,6 +656,22 @@ pub fn open_history_window(prev_hwnd: HWND) -> HistoryAction {
             state.release();
             return HistoryAction::None;
         }
+
+        // Enable Windows 10/11 immersive dark titlebar & rounded corners
+        let dark_mode: i32 = 1;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            20, // DWMWA_USE_IMMERSIVE_DARK_MODE
+            &dark_mode as *const _ as *const _,
+            std::mem::size_of::<i32>() as u32,
+        );
+        let corner_round: i32 = 2; // DWMWCP_ROUND
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            33, // DWMWA_WINDOW_CORNER_PREFERENCE
+            &corner_round as *const _ as *const _,
+            std::mem::size_of::<i32>() as u32,
+        );
 
         ShowWindow(hwnd, SW_SHOW);
         SetForegroundWindow(hwnd);
@@ -693,6 +745,60 @@ unsafe fn update_scrollbar(hwnd: HWND, state: &mut HistoryState) {
     SetScrollInfo(hwnd, SB_VERT, &si, 1);
 }
 
+unsafe fn draw_pill(
+    hdc: HDC,
+    rc: RECT,
+    fill: COLORREF,
+    border: COLORREF,
+    radius: i32,
+) {
+    let br = CreateSolidBrush(fill);
+    let pen = CreatePen(PS_SOLID, 1, border);
+    let old_b = SelectObject(hdc, br as _);
+    let old_p = SelectObject(hdc, pen as _);
+    RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, radius, radius);
+    SelectObject(hdc, old_p);
+    SelectObject(hdc, old_b);
+    DeleteObject(pen as _);
+    DeleteObject(br as _);
+}
+
+unsafe fn hit_test_history(hwnd: HWND, state: &HistoryState, x: i32, y: i32) -> HoverTarget {
+    let mut rc: RECT = std::mem::zeroed();
+    GetClientRect(hwnd, &mut rc);
+    if y >= 10 && y <= 40 {
+        if x >= 216 && x <= 274 {
+            return HoverTarget::SaveBtn;
+        } else if x >= 282 && x <= 376 {
+            return HoverTarget::FolderBtn;
+        } else if x >= 384 && x <= rc.right - 12 {
+            return HoverTarget::ClearBtn;
+        }
+    }
+    if y >= HEADER_H {
+        let rel_y = y - HEADER_H + state.scroll_y;
+        let idx = (rel_y / CARD_H) as usize;
+        let in_card_y = rel_y % CARD_H;
+        if idx < state.items.len() && in_card_y < CARD_H - 8 && x >= 12 && x <= rc.right - 12 {
+            let btn_top = 26;
+            let btn_bot = 58;
+            if in_card_y >= btn_top && in_card_y <= btn_bot {
+                if x >= rc.right - 66 && x <= rc.right - 20 {
+                    return HoverTarget::DelBtn(idx);
+                }
+                if matches!(state.items[idx].kind, ItemKind::Image { .. })
+                    && x >= rc.right - 138
+                    && x <= rc.right - 72
+                {
+                    return HoverTarget::EditBtn(idx);
+                }
+            }
+            return HoverTarget::Card(idx);
+        }
+    }
+    HoverTarget::None
+}
+
 unsafe extern "system" fn history_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -707,16 +813,15 @@ unsafe extern "system" fn history_wnd_proc(
 
         let hinstance = GetModuleHandleW(null_mut());
         let edit_cls = wide_null("EDIT");
-        let btn_cls = wide_null("BUTTON");
         let mb_str = wide_null(&state.max_mb.to_string());
 
         let edit_hwnd = CreateWindowExW(
             0,
             edit_cls.as_ptr(),
             mb_str.as_ptr(),
-            WS_CHILD | WS_VISIBLE | WS_BORDER | ES_NUMBER as u32,
-            136,
-            10,
+            WS_CHILD | WS_VISIBLE | WS_BORDER | ES_NUMBER as u32 | ES_CENTER as u32,
+            148,
+            12,
             60,
             26,
             hwnd,
@@ -724,55 +829,8 @@ unsafe extern "system" fn history_wnd_proc(
             hinstance,
             null_mut(),
         );
+        SendMessageW(edit_hwnd, WM_SETFONT, state.font as usize, 1);
         state.edit_hwnd = edit_hwnd;
-
-        let save_txt = wide_null("Lưu");
-        CreateWindowExW(
-            0,
-            btn_cls.as_ptr(),
-            save_txt.as_ptr(),
-            WS_CHILD | WS_VISIBLE,
-            202,
-            9,
-            50,
-            28,
-            hwnd,
-            ID_BTN_SAVE as _,
-            hinstance,
-            null_mut(),
-        );
-
-        let dir_txt = wide_null("Mở thư mục");
-        CreateWindowExW(
-            0,
-            btn_cls.as_ptr(),
-            dir_txt.as_ptr(),
-            WS_CHILD | WS_VISIBLE,
-            258,
-            9,
-            98,
-            28,
-            hwnd,
-            ID_BTN_FOLDER as _,
-            hinstance,
-            null_mut(),
-        );
-
-        let clear_txt = wide_null("Xóa hết");
-        CreateWindowExW(
-            0,
-            btn_cls.as_ptr(),
-            clear_txt.as_ptr(),
-            WS_CHILD | WS_VISIBLE,
-            362,
-            9,
-            84,
-            28,
-            hwnd,
-            ID_BTN_CLEAR_ALL as _,
-            hinstance,
-            null_mut(),
-        );
 
         update_scrollbar(hwnd, state);
         return 0;
@@ -786,61 +844,52 @@ unsafe extern "system" fn history_wnd_proc(
 
     match msg {
         WM_ERASEBKGND => 1,
+        WM_CTLCOLOREDIT => {
+            let hdc = wparam as HDC;
+            SetTextColor(hdc, 0x00FFFFFF);
+            SetBkColor(hdc, 0x00201814);
+            state.edit_bg_brush as isize
+        }
         WM_KEYDOWN => {
             if wparam == VK_ESCAPE as usize {
                 DestroyWindow(hwnd);
             }
             0
         }
-        WM_COMMAND => {
-            let id = wparam & 0xFFFF;
-            match id {
-                ID_BTN_SAVE => {
-                    let mut buf = [0u16; 32];
-                    let len = GetWindowTextW(state.edit_hwnd, buf.as_mut_ptr(), buf.len() as i32);
-                    let txt = String::from_utf16_lossy(&buf[..len.max(0) as usize]);
-                    if let Ok(mb) = txt.trim().parse::<u64>() {
-                        state.max_mb = mb;
-                        save_max_mb(mb);
-                        enforce_storage_limit();
-                        let hdc = GetDC(hwnd);
-                        state.load_items(hdc);
-                        ReleaseDC(hwnd, hdc);
-                        update_scrollbar(hwnd, state);
-                        let new_txt = wide_null(&mb.to_string());
-                        SetWindowTextW(state.edit_hwnd, new_txt.as_ptr());
-                        InvalidateRect(hwnd, null_mut(), 0);
-                    }
-                }
-                ID_BTN_FOLDER => {
-                    let dir = screenshots_dir();
-                    let _ = fs::create_dir_all(&dir);
-                    let verb = wide_null("open");
-                    let path_w = wide_null(&dir.to_string_lossy());
-                    ShellExecuteW(
-                        null_mut(),
-                        verb.as_ptr(),
-                        path_w.as_ptr(),
-                        null_mut(),
-                        null_mut(),
-                        1,
-                    );
-                }
-                ID_BTN_CLEAR_ALL => {
-                    for (path, _, _) in list_history_files() {
-                        let _ = fs::remove_file(path);
-                    }
-                    if OpenClipboard(null_mut()) != 0 {
-                        EmptyClipboard();
-                        CloseClipboard();
-                    }
-                    let hdc = GetDC(hwnd);
-                    state.load_items(hdc);
-                    ReleaseDC(hwnd, hdc);
-                    update_scrollbar(hwnd, state);
-                    InvalidateRect(hwnd, null_mut(), 0);
-                }
-                _ => {}
+        WM_COMMAND => 0,
+        WM_MOUSEMOVE => {
+            if !state.tracking_mouse {
+                let mut tme = TRACKMOUSEEVENT {
+                    cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                TrackMouseEvent(&mut tme);
+                state.tracking_mouse = true;
+            }
+            let x = (lparam & 0xFFFF) as i16 as i32;
+            let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+            let next_hover = hit_test_history(hwnd, state, x, y);
+            SetCursor(LoadCursorW(
+                null_mut(),
+                if next_hover != HoverTarget::None {
+                    IDC_HAND
+                } else {
+                    IDC_ARROW
+                },
+            ));
+            if next_hover != state.hover {
+                state.hover = next_hover;
+                InvalidateRect(hwnd, null_mut(), 0);
+            }
+            0
+        }
+        WM_MOUSELEAVE => {
+            state.tracking_mouse = false;
+            if state.hover != HoverTarget::None {
+                state.hover = HoverTarget::None;
+                InvalidateRect(hwnd, null_mut(), 0);
             }
             0
         }
@@ -870,37 +919,78 @@ unsafe extern "system" fn history_wnd_proc(
         WM_LBUTTONUP => {
             let x = (lparam & 0xFFFF) as i16 as i32;
             let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
-            if y >= HEADER_H {
-                let idx = ((y - HEADER_H + state.scroll_y) / CARD_H) as usize;
-                if idx < state.items.len() {
-                    let mut rc: RECT = std::mem::zeroed();
-                    GetClientRect(hwnd, &mut rc);
-                    if x >= rc.right - 56 {
-                        let path = state.items[idx].path.clone();
-                        let _ = fs::remove_file(&path);
+            match hit_test_history(hwnd, state, x, y) {
+                HoverTarget::SaveBtn => {
+                    let mut buf = [0u16; 32];
+                    let len = GetWindowTextW(state.edit_hwnd, buf.as_mut_ptr(), buf.len() as i32);
+                    let txt = String::from_utf16_lossy(&buf[..len.max(0) as usize]);
+                    if let Ok(mb) = txt.trim().parse::<u64>() {
+                        state.max_mb = mb;
+                        save_max_mb(mb);
+                        enforce_storage_limit();
                         let hdc = GetDC(hwnd);
                         state.load_items(hdc);
                         ReleaseDC(hwnd, hdc);
                         update_scrollbar(hwnd, state);
+                        let new_txt = wide_null(&mb.to_string());
+                        SetWindowTextW(state.edit_hwnd, new_txt.as_ptr());
                         InvalidateRect(hwnd, null_mut(), 0);
-                    } else if x >= rc.right - 122
-                        && matches!(state.items[idx].kind, ItemKind::Image { .. })
-                    {
-                        let path = state.items[idx].path.clone();
-                        state.action = HistoryAction::Edit(path);
-                        DestroyWindow(hwnd);
-                    } else {
-                        let path = state.items[idx].path.clone();
-                        let ok = match &state.items[idx].kind {
-                            ItemKind::Image { .. } => copy_png_to_clipboard(&path),
-                            ItemKind::Text { content } => copy_text_to_clipboard(content),
-                        };
-                        if ok {
-                            state.action = HistoryAction::Paste(path);
-                        }
-                        DestroyWindow(hwnd);
                     }
                 }
+                HoverTarget::FolderBtn => {
+                    let dir = screenshots_dir();
+                    let _ = fs::create_dir_all(&dir);
+                    let verb = wide_null("open");
+                    let path_w = wide_null(&dir.to_string_lossy());
+                    ShellExecuteW(
+                        null_mut(),
+                        verb.as_ptr(),
+                        path_w.as_ptr(),
+                        null_mut(),
+                        null_mut(),
+                        1,
+                    );
+                }
+                HoverTarget::ClearBtn => {
+                    for (path, _, _) in list_history_files() {
+                        let _ = fs::remove_file(path);
+                    }
+                    if OpenClipboard(null_mut()) != 0 {
+                        EmptyClipboard();
+                        CloseClipboard();
+                    }
+                    let hdc = GetDC(hwnd);
+                    state.load_items(hdc);
+                    ReleaseDC(hwnd, hdc);
+                    update_scrollbar(hwnd, state);
+                    InvalidateRect(hwnd, null_mut(), 0);
+                }
+                HoverTarget::DelBtn(idx) => {
+                    let path = state.items[idx].path.clone();
+                    let _ = fs::remove_file(&path);
+                    let hdc = GetDC(hwnd);
+                    state.load_items(hdc);
+                    ReleaseDC(hwnd, hdc);
+                    update_scrollbar(hwnd, state);
+                    InvalidateRect(hwnd, null_mut(), 0);
+                }
+                HoverTarget::EditBtn(idx) => {
+                    let path = state.items[idx].path.clone();
+                    state.action = HistoryAction::Edit(path);
+                    DestroyWindow(hwnd);
+                }
+                HoverTarget::Card(idx) => {
+                    let path = state.items[idx].path.clone();
+                    let ok = match &state.items[idx].kind {
+                        ItemKind::Image { .. } => copy_png_to_clipboard(&path),
+                        ItemKind::Text { content } => copy_text_to_clipboard(content),
+                    };
+                    if ok {
+                        state.action = HistoryAction::Paste(path);
+                    }
+                    DestroyWindow(hwnd);
+                }
+                HoverTarget::None => {}
             }
             0
         }
@@ -911,23 +1001,73 @@ unsafe extern "system" fn history_wnd_proc(
             GetClientRect(hwnd, &mut rc);
 
             FillRect(hdc, &rc, state.bg_brush);
+            let header_rc = RECT {
+                left: 0,
+                top: 0,
+                right: rc.right,
+                bottom: HEADER_H - 6,
+            };
+            FillRect(hdc, &header_rc, state.header_brush);
+            let div_rc = RECT {
+                left: 0,
+                top: HEADER_H - 6,
+                right: rc.right,
+                bottom: HEADER_H - 5,
+            };
+            let div_br = CreateSolidBrush(0x0042332A);
+            FillRect(hdc, &div_rc, div_br);
+            DeleteObject(div_br as _);
+
             SetBkMode(hdc, TRANSPARENT as i32);
 
-            // Top bar label
             let old_font = SelectObject(hdc, state.font as _);
-            SetTextColor(hdc, 0x00FFFFFF);
+            SetTextColor(hdc, 0x00E8ECEF);
             let mut lbl_rc = RECT {
-                left: 10,
-                top: 10,
-                right: 134,
-                bottom: 36,
+                left: 12,
+                top: 12,
+                right: 146,
+                bottom: 38,
             };
             let mut lbl = wide_null("Giới hạn (MB,0=∞):");
             DrawTextW(hdc, lbl.as_mut_ptr(), -1, &mut lbl_rc, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
-            // Stats line
+            // Top pill buttons: Lưu, Thư mục, Xóa hết
+            let top_btns = [
+                (
+                    RECT { left: 216, top: 10, right: 274, bottom: 38 },
+                    "Lưu",
+                    if state.hover == HoverTarget::SaveBtn { 0x00C88A00 } else { 0x009E6B00 },
+                    0x00D8A020,
+                ),
+                (
+                    RECT { left: 282, top: 10, right: 376, bottom: 38 },
+                    "Thư mục",
+                    if state.hover == HoverTarget::FolderBtn { 0x0048392E } else { 0x00382B23 },
+                    0x005C493C,
+                ),
+                (
+                    RECT { left: 384, top: 10, right: rc.right - 12, bottom: 38 },
+                    "Xóa hết",
+                    if state.hover == HoverTarget::ClearBtn { 0x0044348C } else { 0x0032285C },
+                    0x0055409E,
+                ),
+            ];
             SelectObject(hdc, state.font_small as _);
-            SetTextColor(hdc, 0x00BBBBBB);
+            for (mut brc, txt, fill, border) in top_btns {
+                draw_pill(hdc, brc, fill, border, 8);
+                SetTextColor(hdc, 0x00FFFFFF);
+                let mut w = wide_null(txt);
+                DrawTextW(
+                    hdc,
+                    w.as_mut_ptr(),
+                    -1,
+                    &mut brc,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                );
+            }
+
+            // Stats line
+            SetTextColor(hdc, 0x00B8A89A);
             let total_mb = (state.total_bytes as f64) / (1024.0 * 1024.0);
             let limit_txt = if state.max_mb == 0 {
                 "Không giới hạn".to_string()
@@ -941,14 +1081,14 @@ unsafe extern "system" fn history_wnd_proc(
                 .count();
             let txt_count = state.items.len() - img_count;
             let stats = format!(
-                "Đang lưu: {} ảnh, {} chữ ({:.2} MB / {}) — Bấm để dán",
+                "{} ảnh • {} chữ ({:.2} MB / {}) — Bấm để dán ngay",
                 img_count, txt_count, total_mb, limit_txt
             );
             let mut stats_rc = RECT {
                 left: 12,
                 top: 46,
                 right: rc.right - 12,
-                bottom: 70,
+                bottom: 72,
             };
             let mut stats_w = wide_null(&stats);
             DrawTextW(
@@ -959,21 +1099,31 @@ unsafe extern "system" fn history_wnd_proc(
                 DT_LEFT | DT_VCENTER | DT_SINGLELINE,
             );
 
-            // Items
+            // Cards
             let mem_dc = CreateCompatibleDC(hdc);
             for (i, item) in state.items.iter_mut().enumerate() {
                 let top = HEADER_H + (i as i32) * CARD_H - state.scroll_y;
-                let bottom = top + CARD_H - 6;
+                let bottom = top + CARD_H - 8;
                 if bottom < HEADER_H || top > rc.bottom {
                     continue;
                 }
+                let is_hovered = matches!(
+                    state.hover,
+                    HoverTarget::Card(idx) | HoverTarget::EditBtn(idx) | HoverTarget::DelBtn(idx) if idx == i
+                );
                 let card_rc = RECT {
-                    left: 10,
+                    left: 12,
                     top,
-                    right: rc.right - 10,
+                    right: rc.right - 12,
                     bottom,
                 };
-                FillRect(hdc, &card_rc, state.card_brush);
+                draw_pill(
+                    hdc,
+                    card_rc,
+                    if is_hovered { 0x0044332A } else { 0x00362922 },
+                    if is_hovered { 0x00D8B400 } else { 0x004D3A2F },
+                    10,
+                );
 
                 match &mut item.kind {
                     ItemKind::Image { dims, thumb } => {
@@ -985,16 +1135,16 @@ unsafe extern "system" fn history_wnd_proc(
                         }
                         if let Some(bmp) = *thumb {
                             SelectObject(mem_dc, bmp as _);
-                            BitBlt(hdc, 18, top + 5, THUMB_W, THUMB_H, mem_dc, 0, 0, SRCCOPY);
+                            BitBlt(hdc, 22, top + 7, THUMB_W, THUMB_H, mem_dc, 0, 0, SRCCOPY);
                         }
 
                         SelectObject(hdc, state.font as _);
-                        SetTextColor(hdc, 0x00FFFFFF);
+                        SetTextColor(hdc, 0x00F8FAFC);
                         let mut name_rc = RECT {
-                            left: 156,
-                            top: top + 12,
-                            right: rc.right - 128,
-                            bottom: top + 36,
+                            left: 162,
+                            top: top + 14,
+                            right: rc.right - 144,
+                            bottom: top + 40,
                         };
                         let mut name_w = wide_null(&item.name);
                         DrawTextW(
@@ -1002,21 +1152,21 @@ unsafe extern "system" fn history_wnd_proc(
                             name_w.as_mut_ptr(),
                             -1,
                             &mut name_rc,
-                            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+                            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
                         );
 
                         SelectObject(hdc, state.font_small as _);
-                        SetTextColor(hdc, 0x00AAAAAA);
+                        SetTextColor(hdc, 0x00B8A89A);
                         let kb = (item.size_bytes as f64) / 1024.0;
                         let dims_txt = match *dims {
-                            Some((w, h)) => format!("{}x{} px • {:.0} KB", w, h, kb),
+                            Some((w, h)) => format!("{}×{} px • {:.0} KB", w, h, kb),
                             None => format!("{:.0} KB", kb),
                         };
                         let mut info_rc = RECT {
-                            left: 156,
-                            top: top + 40,
-                            right: rc.right - 128,
-                            bottom: top + 64,
+                            left: 162,
+                            top: top + 42,
+                            right: rc.right - 144,
+                            bottom: top + 66,
                         };
                         let mut info_w = wide_null(&dims_txt);
                         DrawTextW(
@@ -1028,12 +1178,18 @@ unsafe extern "system" fn history_wnd_proc(
                         );
 
                         let mut edit_rc = RECT {
-                            left: rc.right - 120,
-                            top: top + 24,
-                            right: rc.right - 58,
-                            bottom: top + 54,
+                            left: rc.right - 138,
+                            top: top + 26,
+                            right: rc.right - 72,
+                            bottom: top + 58,
                         };
-                        FillRect(hdc, &edit_rc, state.edit_brush);
+                        draw_pill(
+                            hdc,
+                            edit_rc,
+                            if state.hover == HoverTarget::EditBtn(i) { 0x00B07325 } else { 0x008C5B1D },
+                            0x00D89030,
+                            8,
+                        );
                         SetTextColor(hdc, 0x00FFFFFF);
                         let mut edit_w = wide_null("Vẽ/Sửa");
                         DrawTextW(
@@ -1041,39 +1197,37 @@ unsafe extern "system" fn history_wnd_proc(
                             edit_w.as_mut_ptr(),
                             -1,
                             &mut edit_rc,
-                            windows_sys::Win32::Graphics::Gdi::DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
                         );
                     }
                     ItemKind::Text { content } => {
                         let mut badge_rc = RECT {
-                            left: 18,
-                            top: top + 12,
-                            right: 68,
-                            bottom: top + 34,
+                            left: 22,
+                            top: top + 14,
+                            right: 72,
+                            bottom: top + 36,
                         };
-                        let badge_br = CreateSolidBrush(0x00554422);
-                        FillRect(hdc, &badge_rc, badge_br);
-                        DeleteObject(badge_br as _);
+                        draw_pill(hdc, badge_rc, 0x00142833, 0x00306080, 6);
 
                         SelectObject(hdc, state.font_small as _);
-                        SetTextColor(hdc, 0x00FFD54F);
+                        SetTextColor(hdc, 0x004FC8FF);
                         let mut btxt = wide_null("CHỮ");
                         DrawTextW(
                             hdc,
                             btxt.as_mut_ptr(),
                             -1,
                             &mut badge_rc,
-                            windows_sys::Win32::Graphics::Gdi::DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
                         );
 
                         SelectObject(hdc, state.font as _);
-                        SetTextColor(hdc, 0x00F0F0F0);
+                        SetTextColor(hdc, 0x00F1F5F9);
                         let preview: String = content.chars().take(240).collect();
                         let mut txt_rc = RECT {
-                            left: 78,
-                            top: top + 10,
-                            right: rc.right - 64,
-                            bottom: bottom - 8,
+                            left: 84,
+                            top: top + 12,
+                            right: rc.right - 74,
+                            bottom: bottom - 10,
                         };
                         let mut txt_w = wide_null(&preview);
                         DrawTextW(
@@ -1086,14 +1240,20 @@ unsafe extern "system" fn history_wnd_proc(
                     }
                 }
 
-                // Delete button
                 let mut del_rc = RECT {
-                    left: rc.right - 52,
-                    top: top + 24,
-                    right: rc.right - 16,
-                    bottom: top + 54,
+                    left: rc.right - 66,
+                    top: top + 26,
+                    right: rc.right - 20,
+                    bottom: top + 58,
                 };
-                FillRect(hdc, &del_rc, state.del_brush);
+                draw_pill(
+                    hdc,
+                    del_rc,
+                    if state.hover == HoverTarget::DelBtn(i) { 0x0044348C } else { 0x0032285C },
+                    0x0055409E,
+                    8,
+                );
+                SelectObject(hdc, state.font_small as _);
                 SetTextColor(hdc, 0x00FFFFFF);
                 let mut del_w = wide_null("Xóa");
                 DrawTextW(
@@ -1101,7 +1261,7 @@ unsafe extern "system" fn history_wnd_proc(
                     del_w.as_mut_ptr(),
                     -1,
                     &mut del_rc,
-                    windows_sys::Win32::Graphics::Gdi::DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                    DT_CENTER | DT_VCENTER | DT_SINGLELINE,
                 );
             }
             DeleteDC(mem_dc);

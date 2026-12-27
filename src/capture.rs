@@ -9,10 +9,10 @@ use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleDC, CreateDIBSection, CreateFontW, CreatePen,
     CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, Ellipse, EndPaint, FillRect, GdiFlush,
     GetDC, GetStockObject, IntersectClipRect, InvalidateRect, LineTo, MoveToEx, Polygon,
-    Rectangle, ReleaseDC, RestoreDC, SaveDC, SelectObject, SetBkColor, SetBkMode, SetTextColor,
-    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS, DT_CALCRECT, DT_CENTER,
-    DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_TOP, DT_VCENTER, HBITMAP, HBRUSH, HDC, HFONT, HPEN,
-    NULL_BRUSH, OPAQUE, PAINTSTRUCT, PS_DASH, PS_SOLID, SRCCOPY, TRANSPARENT,
+    Rectangle, ReleaseDC, RestoreDC, RoundRect, SaveDC, SelectObject, SetBkColor, SetBkMode,
+    SetTextColor, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT, DIB_RGB_COLORS, DT_CALCRECT,
+    DT_CENTER, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_TOP, DT_VCENTER, HBITMAP, HBRUSH, HDC,
+    HFONT, HPEN, NULL_BRUSH, OPAQUE, PAINTSTRUCT, PS_DASH, PS_SOLID, SRCCOPY, TRANSPARENT,
 };
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
@@ -27,12 +27,12 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
     GetSystemMetrics, GetWindowLongPtrW, IsWindow, LoadCursorW, PostMessageW, RegisterClassExW,
-    SetForegroundWindow, SetWindowLongPtrW, ShowWindow, TranslateMessage, CREATESTRUCTW,
-    CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, IDC_CROSS, MSG, SM_CXVIRTUALSCREEN,
-    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_SHOW, WM_CHAR, WM_CREATE,
-    WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONUP, WNDCLASSEXW, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    SetCursor, SetForegroundWindow, SetWindowLongPtrW, ShowWindow, TranslateMessage, CREATESTRUCTW,
+    CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, IDC_CROSS, IDC_HAND, IDC_SIZEALL,
+    IDC_SIZENWSE, MSG, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN, SW_SHOW, WM_CHAR, WM_CREATE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN,
+    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT,
+    WM_RBUTTONUP, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 
 const CF_DIB: u32 = 8;
@@ -122,6 +122,7 @@ struct OverlayState {
     active_shape: Option<Shape>,
     editing_text_idx: Option<usize>,
     text_drag: TextDrag,
+    hovered_tb_btn: Option<usize>,
     font: HFONT,
     border_pen: HPEN,
 }
@@ -504,6 +505,7 @@ pub fn run_capture() -> Option<(i32, i32, PathBuf)> {
             active_shape: None,
             editing_text_idx: None,
             text_drag: TextDrag::None,
+            hovered_tb_btn: None,
             font,
             border_pen,
         });
@@ -592,6 +594,41 @@ pub fn run_capture() -> Option<(i32, i32, PathBuf)> {
         state.release_gdi();
         out
     }
+}
+
+unsafe fn draw_round_box(
+    hdc: HDC,
+    rc: RECT,
+    fill: COLORREF,
+    border: COLORREF,
+    radius: i32,
+) {
+    let br = CreateSolidBrush(fill);
+    let pen = CreatePen(PS_SOLID, 1, border);
+    let old_b = SelectObject(hdc, br as _);
+    let old_p = SelectObject(hdc, pen as _);
+    RoundRect(hdc, rc.left, rc.top, rc.right, rc.bottom, radius, radius);
+    SelectObject(hdc, old_p);
+    SelectObject(hdc, old_b);
+    DeleteObject(pen as _);
+    DeleteObject(br as _);
+}
+
+fn tb_button_index(rel_x: i32) -> Option<usize> {
+    let ranges = [
+        (8, 104),
+        (108, 184),
+        (188, 282),
+        (286, 356),
+        (360, 436),
+        (440, 536),
+        (540, 634),
+        (638, 724),
+        (728, 812),
+    ];
+    ranges
+        .iter()
+        .position(|&(x0, x1)| rel_x >= x0 && rel_x <= x1)
 }
 
 unsafe fn handle_toolbar_click(hwnd: HWND, state: &mut OverlayState, pt: POINT, tb: RECT) {
@@ -869,9 +906,55 @@ unsafe extern "system" fn overlay_wnd_proc(
             0
         }
         WM_MOUSEMOVE => {
+            let x = ((lparam & 0xFFFF) as i16 as i32).clamp(0, state.width);
+            let y = (((lparam >> 16) & 0xFFFF) as i16 as i32).clamp(0, state.height);
+            let cur_pt = POINT { x, y };
+
+            if state.phase == Phase::Annotating && !state.dragging {
+                let mut next_hover = None;
+                let mut cursor_id = IDC_CROSS;
+                if let Some(tb) = state.toolbar_rect() {
+                    if pt_in_rect(cur_pt, tb) {
+                        next_hover = tb_button_index(cur_pt.x - tb.left);
+                        if next_hover.is_some() {
+                            cursor_id = IDC_HAND;
+                        }
+                    }
+                }
+                if next_hover.is_none() {
+                    for s in state.shapes.iter().rev() {
+                        if let Shape::Text {
+                            pos,
+                            text,
+                            font_size,
+                            ..
+                        } = s
+                        {
+                            let b = text_bounds(state.paint_dc, *pos, text, *font_size);
+                            let handle = RECT {
+                                left: b.right - 10,
+                                top: b.bottom - 10,
+                                right: b.right + 10,
+                                bottom: b.bottom + 10,
+                            };
+                            if pt_in_rect(cur_pt, handle) {
+                                cursor_id = IDC_SIZENWSE;
+                                break;
+                            } else if pt_in_rect(cur_pt, b) {
+                                cursor_id = IDC_SIZEALL;
+                                break;
+                            }
+                        }
+                    }
+                }
+                SetCursor(LoadCursorW(null_mut(), cursor_id));
+                if next_hover != state.hovered_tb_btn {
+                    state.hovered_tb_btn = next_hover;
+                    InvalidateRect(hwnd, null_mut(), 0);
+                }
+            }
+
             if state.dragging {
-                let x = ((lparam & 0xFFFF) as i16 as i32).clamp(0, state.width);
-                let y = (((lparam >> 16) & 0xFFFF) as i16 as i32).clamp(0, state.height);
                 if state.phase == Phase::Selecting {
                     state.current = POINT { x, y };
                 } else if let Some(sel) = state.sel_rect {
@@ -1067,12 +1150,10 @@ unsafe extern "system" fn overlay_wnd_proc(
                 }
             }
 
-            // Floating annotation toolbar
+            // Floating Fluent dark annotation toolbar
             if state.phase == Phase::Annotating {
                 if let Some(tb) = state.toolbar_rect() {
-                    let tb_brush = CreateSolidBrush(0x00222222);
-                    FillRect(state.paint_dc, &tb, tb_brush);
-                    DeleteObject(tb_brush as _);
+                    draw_round_box(state.paint_dc, tb, 0x00241D18, 0x00544034, 12);
 
                     let fill_lbl = if state.filled { "[F] Đặc" } else { "[F] Rỗng" };
                     let buttons: [(&str, bool, i32, i32); 9] = [
@@ -1091,25 +1172,27 @@ unsafe extern "system" fn overlay_wnd_proc(
                     SetBkMode(state.paint_dc, TRANSPARENT as i32);
 
                     for (idx, (txt, active, x0, x1)) in buttons.iter().enumerate() {
+                        let hovered = state.hovered_tb_btn == Some(idx);
                         let mut brc = RECT {
                             left: tb.left + x0,
                             top: tb.top + 5,
                             right: tb.left + x1,
                             bottom: tb.bottom - 5,
                         };
-                        if *active {
-                            let act_br = CreateSolidBrush(0x007A4E00);
-                            FillRect(state.paint_dc, &brc, act_br);
-                            DeleteObject(act_br as _);
+                        let (fill, border) = if *active {
+                            (0x009E6B00, 0x00D8A020)
                         } else if idx == 8 {
-                            let ok_br = CreateSolidBrush(0x002E7D32);
-                            FillRect(state.paint_dc, &brc, ok_br);
-                            DeleteObject(ok_br as _);
+                            if hovered {
+                                (0x003B9E40, 0x0052C457)
+                            } else {
+                                (0x002E7D32, 0x0043A047)
+                            }
+                        } else if hovered {
+                            (0x0048392E, 0x006A5445)
                         } else {
-                            let idle_br = CreateSolidBrush(0x002F2F2F);
-                            FillRect(state.paint_dc, &brc, idle_br);
-                            DeleteObject(idle_br as _);
-                        }
+                            (0x00342922, 0x0048392E)
+                        };
+                        draw_round_box(state.paint_dc, brc, fill, border, 8);
                         if idx == 6 {
                             let sw_rc = RECT {
                                 left: brc.left + 8,
@@ -1117,9 +1200,13 @@ unsafe extern "system" fn overlay_wnd_proc(
                                 right: brc.left + 20,
                                 bottom: brc.bottom - 8,
                             };
-                            let sw_br = CreateSolidBrush(state.current_color());
-                            FillRect(state.paint_dc, &sw_rc, sw_br);
-                            DeleteObject(sw_br as _);
+                            draw_round_box(
+                                state.paint_dc,
+                                sw_rc,
+                                state.current_color(),
+                                0x00FFFFFF,
+                                4,
+                            );
                             brc.left += 16;
                         }
                         SetTextColor(state.paint_dc, 0x00FFFFFF);
@@ -1375,6 +1462,7 @@ pub fn edit_png_file(path: &std::path::Path) -> Option<(i32, i32, PathBuf)> {
             active_shape: None,
             editing_text_idx: None,
             text_drag: TextDrag::None,
+            hovered_tb_btn: None,
             font,
             border_pen,
         });
