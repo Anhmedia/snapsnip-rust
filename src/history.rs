@@ -696,7 +696,7 @@ unsafe extern "system" fn history_wnd_proc(
                         ReleaseDC(hwnd, hdc);
                         update_scrollbar(hwnd, state);
                         InvalidateRect(hwnd, null_mut(), 0);
-                    } else if x >= rc.right - 102 {
+                    } else if x >= rc.right - 122 {
                         let path = state.items[idx].path.clone();
                         state.action = HistoryAction::Edit(path);
                         DestroyWindow(hwnd);
@@ -796,7 +796,7 @@ unsafe extern "system" fn history_wnd_proc(
                 let mut name_rc = RECT {
                     left: 156,
                     top: top + 12,
-                    right: rc.right - 110,
+                    right: rc.right - 128,
                     bottom: top + 36,
                 };
                 let mut name_w = wide_null(&item.name);
@@ -818,7 +818,7 @@ unsafe extern "system" fn history_wnd_proc(
                 let mut info_rc = RECT {
                     left: 156,
                     top: top + 40,
-                    right: rc.right - 110,
+                    right: rc.right - 128,
                     bottom: top + 64,
                 };
                 let mut info_w = wide_null(&dims_txt);
@@ -830,16 +830,16 @@ unsafe extern "system" fn history_wnd_proc(
                     DT_LEFT | DT_VCENTER | DT_SINGLELINE,
                 );
 
-                // Edit button
+                // Edit/Draw button
                 let mut edit_rc = RECT {
-                    left: rc.right - 98,
+                    left: rc.right - 120,
                     top: top + 24,
                     right: rc.right - 58,
                     bottom: top + 54,
                 };
                 FillRect(hdc, &edit_rc, state.edit_brush);
                 SetTextColor(hdc, 0x00FFFFFF);
-                let mut edit_w = wide_null("Sửa");
+                let mut edit_w = wide_null("Vẽ/Sửa");
                 DrawTextW(
                     hdc,
                     edit_w.as_mut_ptr(),

@@ -142,15 +142,16 @@ impl OverlayState {
 
     fn toolbar_rect(&self) -> Option<RECT> {
         let r = self.sel_rect?;
-        let tb_w = 570;
-        let tb_h = 32;
-        let left = r.left.clamp(8, (self.width - tb_w - 8).max(8));
-        let top = if r.bottom + tb_h + 10 <= self.height {
-            r.bottom + 6
-        } else if r.top - tb_h - 10 >= 0 {
-            r.top - tb_h - 6
+        let tb_w = 740;
+        let tb_h = 40;
+        let center_x = (r.left + r.right) / 2 - tb_w / 2;
+        let left = center_x.clamp(8, (self.width - tb_w - 8).max(8));
+        let top = if r.bottom + tb_h + 14 <= self.height {
+            r.bottom + 10
+        } else if r.top - tb_h - 14 >= 0 {
+            r.top - tb_h - 10
         } else {
-            (r.bottom - tb_h - 6).max(8)
+            (self.height - tb_h - 10).max(8)
         };
         Some(RECT {
             left,
@@ -487,21 +488,20 @@ pub fn run_capture() -> Option<(i32, i32, PathBuf)> {
 
 unsafe fn handle_toolbar_click(hwnd: HWND, state: &mut OverlayState, pt: POINT, tb: RECT) {
     let rel_x = pt.x - tb.left;
-    // 8 buttons across 570px:
-    // [0..62] R, [62..124] O, [124..192] A, [192..252] P, [252..340] F(Fill), [340..418] C(Color), [418..488] Undo, [488..570] ✓ Xong
-    if rel_x < 62 {
+    // 8 buttons across 740px with generous spacing
+    if rel_x < 106 {
         state.tool = Tool::Rect;
-    } else if rel_x < 124 {
+    } else if rel_x < 186 {
         state.tool = Tool::Ellipse;
-    } else if rel_x < 192 {
+    } else if rel_x < 284 {
         state.tool = Tool::Arrow;
-    } else if rel_x < 252 {
+    } else if rel_x < 360 {
         state.tool = Tool::Pen;
-    } else if rel_x < 340 {
+    } else if rel_x < 460 {
         state.filled = !state.filled;
-    } else if rel_x < 418 {
+    } else if rel_x < 560 {
         state.color_idx = (state.color_idx + 1) % PALETTE.len();
-    } else if rel_x < 488 {
+    } else if rel_x < 650 {
         state.shapes.pop();
     } else {
         state.confirmed = true;
@@ -779,20 +779,20 @@ unsafe extern "system" fn overlay_wnd_proc(
             // Floating annotation toolbar
             if state.phase == Phase::Annotating {
                 if let Some(tb) = state.toolbar_rect() {
-                    let tb_brush = CreateSolidBrush(0x00242424);
+                    let tb_brush = CreateSolidBrush(0x00222222);
                     FillRect(state.paint_dc, &tb, tb_brush);
                     DeleteObject(tb_brush as _);
 
                     let fill_lbl = if state.filled { "[F] Đặc" } else { "[F] Rỗng" };
                     let buttons: [(&str, bool, i32, i32); 8] = [
-                        ("[R] Chữ nhật", state.tool == Tool::Rect, 0, 62),
-                        ("[O] Tròn", state.tool == Tool::Ellipse, 62, 124),
-                        ("[A] Mũi tên", state.tool == Tool::Arrow, 124, 192),
-                        ("[P] Bút", state.tool == Tool::Pen, 192, 252),
-                        (fill_lbl, state.filled, 252, 340),
-                        ("[C] Màu", false, 340, 418),
-                        ("[Z] Undo", false, 418, 488),
-                        ("✓ Xong", false, 488, 570),
+                        ("[R] Chữ nhật", state.tool == Tool::Rect, 8, 104),
+                        ("[O] Tròn", state.tool == Tool::Ellipse, 108, 184),
+                        ("[A] Mũi tên", state.tool == Tool::Arrow, 188, 282),
+                        ("[P] Bút", state.tool == Tool::Pen, 286, 358),
+                        (fill_lbl, state.filled, 362, 458),
+                        ("[C] Màu", false, 462, 558),
+                        ("[Z] Undo", false, 562, 648),
+                        ("✓ Xong", false, 652, 732),
                     ];
 
                     let old_font = SelectObject(state.paint_dc, state.font as _);
@@ -800,32 +800,35 @@ unsafe extern "system" fn overlay_wnd_proc(
 
                     for (idx, (txt, active, x0, x1)) in buttons.iter().enumerate() {
                         let mut brc = RECT {
-                            left: tb.left + x0 + 2,
-                            top: tb.top + 3,
-                            right: tb.left + x1 - 2,
-                            bottom: tb.bottom - 3,
+                            left: tb.left + x0,
+                            top: tb.top + 5,
+                            right: tb.left + x1,
+                            bottom: tb.bottom - 5,
                         };
                         if *active {
-                            let act_br = CreateSolidBrush(0x00664400);
+                            let act_br = CreateSolidBrush(0x007A4E00);
                             FillRect(state.paint_dc, &brc, act_br);
                             DeleteObject(act_br as _);
                         } else if idx == 7 {
                             let ok_br = CreateSolidBrush(0x002E7D32);
                             FillRect(state.paint_dc, &brc, ok_br);
                             DeleteObject(ok_br as _);
+                        } else {
+                            let idle_br = CreateSolidBrush(0x002F2F2F);
+                            FillRect(state.paint_dc, &brc, idle_br);
+                            DeleteObject(idle_br as _);
                         }
                         if idx == 5 {
-                            // Small color swatch
                             let sw_rc = RECT {
-                                left: brc.left + 4,
-                                top: brc.top + 6,
-                                right: brc.left + 16,
-                                bottom: brc.bottom - 6,
+                                left: brc.left + 8,
+                                top: brc.top + 8,
+                                right: brc.left + 20,
+                                bottom: brc.bottom - 8,
                             };
                             let sw_br = CreateSolidBrush(state.current_color());
                             FillRect(state.paint_dc, &sw_rc, sw_br);
                             DeleteObject(sw_br as _);
-                            brc.left += 14;
+                            brc.left += 16;
                         }
                         SetTextColor(state.paint_dc, 0x00FFFFFF);
                         let mut wtxt = wide_null(txt);
@@ -1018,11 +1021,11 @@ pub fn edit_png_file(path: &std::path::Path) -> Option<(i32, i32, PathBuf)> {
             }
         }
 
-        // Center image on primary screen (within virtual screen)
+        // Center image on primary screen, leaving room below for the toolbar
         let ox = ((width - img_w) / 2).max(0);
-        let oy = ((height - img_h) / 2).max(0);
+        let oy = ((height - img_h - 52) / 2).max(8);
         let copy_w = img_w.min(width);
-        let copy_h = img_h.min(height);
+        let copy_h = img_h.min((height - 56).max(100));
 
         if !bg_bits.is_null() {
             let dst = slice::from_raw_parts_mut(bg_bits, total_bytes);
