@@ -9,7 +9,7 @@ set "INSTALL_DIR=%LOCALAPPDATA%\SnapSnip Rust"
 echo ===================================================
 echo   Cai dat %APP_NAME%
 echo   Trang chu: https://studio.snaplyalbum.com/
-echo   Lien he:   admin@snaplyalbum.com
+echo   Lien he:   leanhit24@gmail.com
 echo ===================================================
 echo.
 
